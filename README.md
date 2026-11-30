@@ -4,7 +4,7 @@
 
 词库不限：课本单词、KET / PET、拼字比赛词表……只要是「英语单词 + 中文释义」，按下面的格式写好拷进 TF 卡就能背，**不用重新烧录**。
 
-这个项目的代码全部由 AI 编程工具（主要是 Claude Code）编写，作者负责提需求、上板测试和拍照验收。
+这个项目的代码全部由 AI 编程工具编写，作者负责提需求、上板测试和拍照验收。
 
 [English summary](#english-summary)
 
@@ -184,6 +184,6 @@ InkWords (墨词) is a single-purpose flashcard device for English vocabulary wi
 - Build & flash with PlatformIO: `pio run -t upload` (serial port auto-detected).
 - Copy `sample_sdcard/spell` to the root of a FAT32 TF card to try the 5-word sample deck.
 - Deck format, controls and tools are described above; host-side unit tests run with `pio test -e native`.
-- All code in this repository was written by AI coding agents (mainly Claude Code), with the author directing and testing on hardware.
+- All code in this repository was written by AI coding agents, with the author directing and testing on hardware.
 
 Licensed under MIT; see THIRD_PARTY_NOTICES.md for bundled components, fonts and sample audio.
