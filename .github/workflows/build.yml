@@ -12,6 +12,10 @@ jobs:
           python-version: "3.11"
       - name: Install PlatformIO and esptool
         run: pip install platformio "esptool==4.8.1"
+      - name: Pin toolchain (Arduino-ESP32 2.0.17)
+        run: |
+          sed -i 's/^platform = espressif32$/platform = espressif32@7.1.0/' platformio.ini
+          grep -n "^platform" platformio.ini
       - name: Build firmware
         run: pio run -e esp32-s3-epaper
       - name: Merge into one bin
