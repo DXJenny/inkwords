@@ -1,0 +1,29 @@
+name: build-firmware
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PlatformIO and esptool
+        run: pip install platformio "esptool==4.8.1"
+      - name: Build firmware
+        run: pio run -e esp32-s3-epaper
+      - name: Merge into one bin
+        run: |
+          B=.pio/build/esp32-s3-epaper
+          python -m esptool --chip esp32s3 merge_bin -o inkwords-merged.bin --flash_mode keep --flash_size keep 0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0x10000 $B/firmware.bin
+          ls -l inkwords-merged.bin $B/*.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkwords-firmware
+          path: |
+            inkwords-merged.bin
+            .pio/build/esp32-s3-epaper/bootloader.bin
+            .pio/build/esp32-s3-epaper/partitions.bin
+            .pio/build/esp32-s3-epaper/firmware.bin
