@@ -525,7 +525,7 @@ void FlashcardUI::renderPowerOff() {
     _canvas.drawStringCentered(490, "已关机", Font48, true);
     _canvas.drawDottedHLine(170, 560, UI_WIDTH - 340, 5, true);
     _canvas.drawStringCentered(580, "按电源键开机", Font24, true);
-    _canvas.drawStringCentered(736, "墨词 InkWords", Font24, true);
+    _canvas.drawStringCentered(736, "汇记于欣 Huixin Cards", Font24, true);
 }
 
 void FlashcardUI::renderError(const char* title, const char* detail) {
