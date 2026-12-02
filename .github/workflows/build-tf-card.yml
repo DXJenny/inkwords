@@ -1,0 +1,55 @@
+name: build-tf-card
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "decks_src/**"
+      - ".github/workflows/build-tf-card.yml"
+jobs:
+  card:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install tools
+        run: |
+          pip install edge-tts
+          which ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - name: Build spell folder with audio
+        run: |
+          python - <<'PY'
+          import json, os, glob, shutil, subprocess
+          out = "dist/spell"
+          shutil.copytree("sample_sdcard/spell", out)
+          man = json.load(open(out + "/decks/manifest.json", encoding="utf-8"))
+          for path in sorted(glob.glob("decks_src/*.json")):
+              d = json.load(open(path, encoding="utf-8"))
+              for c in d["cards"]:
+                  text = c.pop("tts", c["en"])
+                  mp3 = out + "/audio/" + c["audio"]
+                  for attempt in range(4):
+                      r = subprocess.run(["edge-tts", "--voice", "en-US-MichelleNeural", "--text", text, "--write-media", mp3])
+                      if r.returncode == 0 and os.path.exists(mp3) and os.path.getsize(mp3) > 1000:
+                          break
+                  else:
+                      raise SystemExit("TTS failed: " + text)
+                  probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels", "-of", "csv=p=0", mp3], capture_output=True, text=True).stdout.strip()
+                  if probe != "24000,1":
+                      tmp = mp3 + ".tmp.mp3"
+                      subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp3, "-ar", "24000", "-ac", "1", "-b:a", "48k", tmp], check=True)
+                      os.replace(tmp, mp3)
+                      print("re-encoded", c["audio"], probe)
+              d["count"] = len(d["cards"])
+              json.dump(d, open(out + "/decks/" + d["id"] + ".json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+              man = [m for m in man if m["id"] != d["id"]]
+              man.append({"id": d["id"], "name": d["name"], "sub": d.get("sub", ""), "count": d["count"], "file": d["id"] + ".json"})
+              print(d["name"], d["count"], "cards")
+          json.dump(man, open(out + "/decks/manifest.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          print("audio files:", len(os.listdir(out + "/audio")))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tf-card-spell
+          path: dist/
