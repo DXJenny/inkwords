@@ -8,8 +8,33 @@
 
 /**
  * @file flashcard_ui.h
- * @brief 墨词 InkWords: 480x800 墨水屏单词卡界面
+ * @brief 汇记于欣 Huixin Cards: 480x800 墨水屏界面 (书页风: 衬线大字 + 留白, 底部统一按键栏)
  */
+
+// 背完页要显示的内容
+struct DonePageInfo {
+    const char* title;        // 如 "搞定！"; 今天本来就没有要背的词时由 nothing_today 决定标题
+    bool        nothing_today;
+    int         today_count;  // 今天背了几个
+    int         tomorrow_due;
+    int         tomorrow_new;
+    const char* quote;        // 抽到的一句话 (可为空)
+    uint8_t     week_mask;    // 本周哪几天背过: bit0 = 周一 ... bit6 = 周日
+    int         today_wd;     // 今天星期几: 0 = 周一; -1 表示时钟无效 (不画本周打卡)
+    int         week_days;    // 本周背了几天
+    const char* streak_note;  // 右侧小字, 如 "再坚持 2 天到 30 天" (可为空)
+};
+
+// 开机问候
+enum GreetIcon { GREET_NONE, GREET_SUN, GREET_MOON };
+struct GreetingInfo {
+    GreetIcon   icon;
+    const char* small;  // 上面一行小字, 如 "早呀，"
+    const char* big;    // 大字, 如 "汇欣"
+    const char* line1;
+    const char* line2;
+    const char* chip;   // 黑底小标签, 如 "连续第 5 天见面啦" (可为空)
+};
 
 class FlashcardUI {
 public:
@@ -18,58 +43,55 @@ public:
         setDeckLabel("");
     }
 
-    // 状态栏左上角的词库标签, 如 "SPBCN R1"
+    // 状态栏左上角的词库名, 如 "来自练习"
     void setDeckLabel(const char* label);
 
     // 背卡方向: 英→中 正面显示英文+音标; 中→英 正面显示中文释义, 听发音回想拼写
     void setDirection(review_dir_t dir) { _dir = dir; }
 
-    // 更新电池电量 (0 ~ 100%, 负数表示未知) 与充电状态 (充电中在电池图标内画闪电)
+    // 更新电池电量 (0 ~ 100%, 负数表示未知) 与充电状态
     void setBattery(int percent, bool charging = false) {
         _battery_percent = percent;
         _charging = charging;
     }
 
-    // 渲染卡片正面 (英文单词、音标、分类标签、Leitner当前盒进度、翻面操作提示)
-    void renderFront(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards);
-
-    // 渲染卡片背面 (揭晓答案: 英文、音标、中文释义、英文定义、例句、评定操作条)
-    void renderBack(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards);
-
-    // 渲染今日完成页: 盒子分布 (box_counts[0] 为未学, [1..5] 为各盒), 以及明天到期的复习卡数 / 可学的新词数
-    void renderDone(int total_cards, const int box_counts[8], int tomorrow_due, int tomorrow_new);
-
     // RTC 未对时: 页面底部提示在设置里设时间
     void setClockWarning(bool on) { _clock_warning = on; }
 
-    // 渲染设置菜单 (音量 / 背卡方向 / 切卡自动发音 / 退出)
+    // ---- 背单词 ----
+    void renderFront(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards);
+    void renderBack(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards);
+    // 背完页: 升级圆点 (box_counts[0] 未学, [1..6] 各盒, [7] 已掌握) + 抽一句 + 本周打卡
+    void renderDone(const int box_counts[8], const DonePageInfo& info);
+    // 累计天数里程碑: days 如 30; title 如 "一个月啦！"; lines 最多 3 行
+    void renderMilestone(int days, const char* title, const char* line1, const char* line2, const char* line3);
+
+    // ---- 开关机与系统页 ----
+    void renderGreeting(const GreetingInfo& g);
+    // 关机页: 一个单词 + 音标 + 英文例句 (不写中文, 留给她自己回想); en 为空时只显示署名
+    void renderPowerOff(const char* en, const char* ipa, const char* example);
+    void renderLowBattery();
+    void renderError(const char* title, const char* detail);
     void renderMenu(const SettingsMenu& menu);
 
-    // 渲染关机页 (断电后墨水屏保留此画面)
-    void renderPowerOff();
-    // 关机页卡片显示指定单词 (en 为空时显示默认的 spell); box: 1~5
-    void renderPowerOff(const char* en, const char* ipa, int box);
-
-    // 渲染错误页 (如未检测到 TF 卡 / 词库读取失败), detail 自动换行
-    void renderError(const char* title, const char* detail);
-
     // ---- 查单词 (lookup_ui.cpp) ----
-    // 首页: 怎么说; wifi_ok 为 false 时提示还没连网
-    void renderLookupHome(bool wifi_ok, int pending = 0);
-    // 录音中: 剩余秒数
-    void renderLookupListening(int seconds_left);
-    // 等待中 (连网 / 识别), title 如 "识别中"
+    void renderLookupHome(bool wifi_ok, int pending);
+    void renderLookupListening();
+    // 等待中 (打开词典 / 连网 / 识别)
     void renderLookupBusy(const char* title, const char* detail);
-    // 候选词列表: heard 为识别到的文字; words/hints 各 n 个 (hint 为简短中文), sel 为当前选中
-    void renderLookupCandidates(const char* heard, const char* const* words, const char* const* hints, int n, int sel,
-                                const char* label = "听到", const char* foot1 = nullptr, const char* foot2 = nullptr);
-    // 查词结果: form_of 非空表示查的是变形 (如 went 是 go 的变形); status 为底部按钮文字
-    void renderLookupResult(const DictEntry& e, const char* form_of, const char* status);
-    // 提示页 (没听清 / 没连网 / 没找到); detail 用 '\n' 分行
-    void renderLookupMessage(const char* title, const char* detail);
-    // 没网时转盘拼字母: typed 已拼好的字母, cur 转盘当前字母, words/hints 以 typed 开头的常用词
-    void renderLookupSpell(const char* typed, char cur, const char* const* words, const char* const* hints, int n,
-                           bool offline);
+    // 选词: words/hints 各 n 个, 后面跟 n_extra 个文字选项 (如 "都不是，重新说"), sel 为当前选中 (0 .. n+n_extra-1)
+    // badge 非空时在标题上方显示 (如 "外面记下的 · 1/2")
+    void renderLookupCandidates(const char* const* words, const char* const* hints, int n, const char* const* extras,
+                                int n_extra, int sel, const char* badge);
+    // 查词结果: form_of 非空表示查的是变形 (went → go); badge 如 "外面记下的 · 1/3";
+    // status 为按钮文字 (空则不画); filled 为 true 时按钮实心 (可以按); keys 为底部三格
+    void renderLookupResult(const DictEntry& e, const char* form_of, const char* badge, const char* status,
+                            bool filled, const char* key_left, const char* key_mid, const char* key_right);
+    // 提示页: detail 用 '\n' 分行; key_left / key_right 为底部按键栏左右两格
+    void renderLookupMessage(const char* title, const char* detail, const char* key_left, const char* key_right);
+    // 回家查好了: 词 + 一个主要意思; n_review 为还要她选的个数
+    void renderLookupSummary(const char* const* words, const char* const* meanings, int n, int n_review,
+                             int n_unclear);
 
 private:
     Canvas480x800& _canvas;
@@ -79,20 +101,19 @@ private:
     char           _deck_label[20];
     bool           _clock_warning;
 
-    // 页面最底部一行: 平时是操作提示, 未对时时换成对时提示
-    void drawFooter(int y, const char* normal);
-
-    void drawHeader(const char* deck_id, int box, int card_idx, int total_cards);
-    void drawBattery(int x, int y, int percent, bool charging);
-    void drawMiniBoxProgress(int x, int y, int active_box);
-    void drawSpeakerIcon(int x, int y);
-    void drawOutlineButton(int x, int y, int w, int h, int r, int thickness);
-    void drawVolumeBar(int x, int y, int volume);
-    void drawDateTimeValue(const SettingsMenu& menu, int right, int y);
-    void drawHeadline(const char* text, int y, bool large = false);
-    void drawTiltedCard(int cx, int cy, int w, int h, float degrees);
+    // 底部按键栏: 三格对应拨轮 上 / 按 / 下; left 以 "@" 开头时在前面画小喇叭 (发音键)
+    void drawKeyBar(const char* left, const char* mid, const char* right);
+    void drawCardHeader(int box, int card_idx, int total_cards);
     void drawLookupHeader();
-    void drawMicIcon(int cx, int cy, bool filled);
+    void drawBrandFooter();
+    void drawSpeakerIcon(int x, int y);
+    void drawMicIcon(int cx, int cy, bool filled, int scale_pct);
+    void drawStar(int cx, int cy, int r);
+    void drawShortRule(int x, int y);
+    void drawDashedLine(int x, int y, int w);
+    void drawSenses(const char* zh, int x, int y, int max_y, bool allow_big, int* out_y);
+    void drawWordHeadline(const char* word, int x, int y, int max_w, int* out_y);
+    void drawDateTimeValue(const SettingsMenu& menu, int right, int y);
 };
 
 #endif // FLASHCARD_UI_H

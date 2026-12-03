@@ -24,6 +24,9 @@ bool deck_parse(const char* json, size_t len, Deck& out, char* err, size_t err_l
 
 void deck_free(Deck& deck);
 
+// 把 extra 里 base 没有的词 (按英文, 不分大小写) 接到 base 后面; 返回接上的张数, 内存不足返回 -1
+int deck_merge(Deck& base, const Deck& extra);
+
 // 读出 manifest.json 中全部有效词库 (缺 id 或 file 的跳过), 最多 max 套; 返回套数, 损坏返回 0
 int manifest_list(const char* json, size_t len, DeckEntry* out, int max);
 

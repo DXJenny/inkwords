@@ -30,6 +30,18 @@ extern const FontDef Font48;
 extern const FontDef Font64;  // 拉丁字母 (含重音), 无汉字
 extern const FontDef Font32;  // 拉丁字母 + 音标, 无汉字
 extern const FontDef Font20;  // 仅 ASCII + UI 文案
+// 书页风界面 (衬线)
+extern const FontDef SerifZh32;  // 思源宋体 SemiBold 32px, GB2312 全部汉字 + Lora 英文
+extern const FontDef SerifZh24;  // 思源宋体 SemiBold 24px, 同上
+extern const FontDef Lora80;     // 正面大字单词
+extern const FontDef Lora56;     // 背面/查词结果的单词
+extern const FontDef Lora34;     // 列表里的单词
+extern const FontDef Lora22;     // 英文释义
+extern const FontDef Lora22i;    // 例句 (斜体)
+extern const FontDef Lora18;     // 页码、电量
+extern const FontDef Lora18i;    // 词性、署名 (斜体)
+extern const FontDef Lora14;     // MEANING / EXAMPLE 小标题
+extern const FontDef Num120;     // 大数字 (天数、音量)
 
 // 高效二分查找字符点阵
 const GlyphInfo* font_find_glyph(const FontDef& font, uint32_t unicode);

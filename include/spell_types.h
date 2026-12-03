@@ -29,7 +29,8 @@ typedef enum {
     VIEW_MENU_MODAL = 2,    // 快捷设置/词库切换弹层
     VIEW_DONE_STATE = 3,    // 今日复习完成页
     VIEW_ERROR      = 4,    // 错误页 (无 TF 卡 / 词库读取失败)
-    VIEW_LOOKUP     = 5     // 查单词 (语音识别 + 离线词典)
+    VIEW_LOOKUP     = 5,    // 查单词 (语音识别 + 离线词典)
+    VIEW_MILESTONE  = 6     // 累计天数里程碑 (7 天 / 30 天 ...), 按中键进完成页
 } ui_view_state_t;
 
 // 按键动作事件
