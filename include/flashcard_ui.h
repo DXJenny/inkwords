@@ -55,17 +55,21 @@ public:
 
     // ---- 查单词 (lookup_ui.cpp) ----
     // 首页: 怎么说; wifi_ok 为 false 时提示还没连网
-    void renderLookupHome(bool wifi_ok);
+    void renderLookupHome(bool wifi_ok, int pending = 0);
     // 录音中: 剩余秒数
     void renderLookupListening(int seconds_left);
     // 等待中 (连网 / 识别), title 如 "识别中"
     void renderLookupBusy(const char* title, const char* detail);
     // 候选词列表: heard 为识别到的文字; words/hints 各 n 个 (hint 为简短中文), sel 为当前选中
-    void renderLookupCandidates(const char* heard, const char* const* words, const char* const* hints, int n, int sel);
+    void renderLookupCandidates(const char* heard, const char* const* words, const char* const* hints, int n, int sel,
+                                const char* label = "听到", const char* foot1 = nullptr, const char* foot2 = nullptr);
     // 查词结果: form_of 非空表示查的是变形 (如 went 是 go 的变形); status 为底部按钮文字
     void renderLookupResult(const DictEntry& e, const char* form_of, const char* status);
     // 提示页 (没听清 / 没连网 / 没找到); detail 用 '\n' 分行
     void renderLookupMessage(const char* title, const char* detail);
+    // 没网时转盘拼字母: typed 已拼好的字母, cur 转盘当前字母, words/hints 以 typed 开头的常用词
+    void renderLookupSpell(const char* typed, char cur, const char* const* words, const char* const* hints, int n,
+                           bool offline);
 
 private:
     Canvas480x800& _canvas;

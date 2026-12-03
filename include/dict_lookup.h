@@ -26,6 +26,8 @@ struct DictEntry {
     char ipa[64];
     char zh[160];
     char def[224];
+    char ex_en[160];  // 例句 (Tatoeba), 可能为空
+    char ex_zh[96];
     char lemma[DICT_WORD_MAX];  // 非空表示这是变形, 原形是 lemma
 };
 
@@ -38,6 +40,10 @@ int dict_find(const DictIndex& d, const char* word);
 
 // 候选词: 精确命中排第一 (也试空格换连字符、去空格), 其后按编辑距离 (1, 2)、前缀相似、常用度排序,
 // 变形 (如 dilemmas) 排在原形词后面; 最多 max 个, 返回个数
+// 以 prefix 开头的词, 按常用度排序 (变形词跳过), 返回个数
+int dict_prefix(const DictIndex& d, const char* prefix, int* out, int max);
+// 以 prefix 开头的词里, 下一个字母最可能是哪个 (按常用度加权); 没有返回 0
+char dict_next_letter(const DictIndex& d, const char* prefix);
 int dict_suggest(const DictIndex& d, const char* query, int* out, int max);
 
 // 解析 dict.dat 的一行 (会改写 line); 成功返回 true
