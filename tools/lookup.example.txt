@@ -1,0 +1,13 @@
+# 查单词的设置 (汇记于欣 Huixin Cards)
+# 用法: 把这个文件复制一份, 改名为 lookup.txt (放在同一个 config 文件夹里), 再填写下面三项。
+# 每行 名称=内容, 等号两边不用加引号; 以 # 开头的行是说明, 机器会忽略。
+# 以后更新词库包时, lookup.txt 不会被覆盖。
+
+# 家里的 Wi-Fi 名称 (注意大小写)
+wifi_ssid=
+
+# Wi-Fi 密码
+wifi_password=
+
+# 阿里云百炼的 API Key (以 sk- 开头)
+api_key=
