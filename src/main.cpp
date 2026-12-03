@@ -26,6 +26,7 @@
 #include "lookup_config.h"
 #include "lookup_deck.h"
 #include "asr_client.h"
+#include "study_log.h"
 #include <stdio.h>
 #include <esp_heap_caps.h>
 #include <dirent.h>
@@ -57,6 +58,15 @@ static bool s_day_pending = false;           // 已换天, 评完当前这张再
 static char s_error_title[32];
 static char s_error_detail[160];
 static ui_view_state_t s_view_state = VIEW_CARD_FRONT;
+
+// 背过单词的日子: 本周打卡 / 连续天数 / 里程碑 (userdata/study_log.txt)
+#define STUDY_LOG_PATH SPELL_ROOT_DIR "/userdata/study_log.txt"
+static StudyLog s_log;
+// 背完页: 进完成页时抽好标题和一句话, 之后重画 (电量变化等) 保持不变
+static const char* s_done_title = nullptr;
+static char s_done_quote[160] = "";
+static int s_round_count = 0;         // 这一轮背了几个 (0 表示今天本来就没有要背的)
+static int s_milestone_idx = -1;      // 正在庆祝的里程碑
 // 连续局刷达到该次数后执行一次全刷消除残影
 #define FULL_REFRESH_EVERY 30
 static uint32_t s_partial_count = 0;
@@ -117,6 +127,9 @@ static int newWordsFor(int unseen) {
 
 static void lookupRender();  // 查单词页面, 见下方 "查单词" 一节
 static void lookupBootCheck();  // 开机时把外面记下的词查掉
+static void renderDonePage(const int* box_counts);
+static void renderMilestonePage();
+static void enterDoneState(bool allow_milestone);
 
 // 重新绘制并刷新屏幕
 static void updateDisplay(bool force_full_refresh = false) {
@@ -142,8 +155,9 @@ static void updateDisplay(bool force_full_refresh = false) {
     } else if (s_view_state == VIEW_CARD_BACK) {
         s_ui->renderBack(currentCard(), currentProgress(), s_current_index, s_total);
     } else if (s_view_state == VIEW_DONE_STATE) {
-        s_ui->renderDone(s_cand_count, box_counts, study_count_due(s_progress, s_candidates, s_cand_count, s_today + 1),
-                         newWordsFor(study_count_unseen(s_progress, s_candidates, s_cand_count)));
+        renderDonePage(box_counts);
+    } else if (s_view_state == VIEW_MILESTONE) {
+        renderMilestonePage();
     } else if (s_view_state == VIEW_MENU_MODAL) {
         s_ui->renderMenu(s_menu);
     } else if (s_view_state == VIEW_LOOKUP) {
@@ -244,6 +258,21 @@ static bool loadDeckAt(int idx, const char** title, char* detail, size_t detail_
     if (!ok) {
         snprintf(detail, detail_len, "decks/%s: %s", e.file, err);
         return false;
+    }
+    if (strcmp(e.id, LOOKUP_DECK_ID) != 0) {
+        // 查过的词每天混进正在背的词库里 (同一个词不重复)
+        size_t ll = 0;
+        char* lk = sdcard_read_file(SPELL_ROOT_DIR "/decks/" LOOKUP_DECK_FILE, &ll);
+        if (lk) {
+            Deck extra;
+            char e2[96];
+            if (deck_parse(lk, ll, extra, e2, sizeof(e2))) {
+                int added = deck_merge(deck, extra);
+                LOGI("DECK", "查过的词混进来 %d 个", added);
+                deck_free(extra);
+            }
+            free(lk);
+        }
     }
     int* cand = (int*)heap_caps_malloc(deck.count * sizeof(int), MALLOC_CAP_SPIRAM);
     int* queue = (int*)heap_caps_malloc(deck.count * sizeof(int), MALLOC_CAP_SPIRAM);
@@ -353,6 +382,233 @@ static bool switchDeck(const char* id) {
     return true;
 }
 
+// ============================================================================
+// 背完页 / 里程碑 / 开机问候 / 关机页用到的小工具
+// ============================================================================
+static void saveStudyLog() {
+    size_t cap = 16 + (size_t)s_log.n * 12;
+    char* buf = (char*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!buf) return;
+    size_t n = study_log_serialize(s_log, buf, cap);
+    if (!n || !sdcard_write_file(STUDY_LOG_PATH, buf, n)) LOGE("LOG", "%s 写入失败", STUDY_LOG_PATH);
+    free(buf);
+}
+
+static void loadStudyLog() {
+    size_t len = 0;
+    char* buf = sdcard_read_file(STUDY_LOG_PATH, &len);
+    study_log_parse(buf, len, s_log);
+    free(buf);
+    LOGI("LOG", "背过 %d 天", s_log.n);
+}
+
+// 抽一句: TF 卡 spell/config/quotes.txt 一行一句 (可以自己加), 没有就用内置的
+static const char* const BUILTIN_QUOTES[] = {
+    "每天多认识几个词，书里的世界就大一点。",
+    "记不住没关系，明天它还会来找你。",
+    "今天的你，比昨天多懂了一点点。",
+    "慢慢来，一直在走就好。",
+    "一个词一个词地攒，总有一天会读懂整本书。",
+    "忘了又记住的词，才是真正属于你的词。",
+    "今天也认真了，给自己点个赞。",
+    "不用一口气背完，每天来坐坐就好。",
+    "读书的时候遇到它，你会笑出来的。",
+    "坚持本身，就是很厉害的事。",
+    "今天背的词，会在某本书里等你。",
+    "累了就休息，明天见。",
+    "你在一点一点变厉害。",
+    "小小的进步，也是进步。",
+    "下次见到它，你就认识啦。",
+    "好记性不如每天来一下。",
+    "今天份的努力，已经存好了。",
+    "背单词像种花，要每天浇一点水。",
+    "认识的词越多，故事就越好看。",
+    "给今天的自己一朵小红花。",
+};
+static char* s_quotes_buf = nullptr;
+static const char* s_quotes[120];
+static int s_quote_count = 0;
+
+static void loadQuotes() {
+    size_t len = 0;
+    s_quotes_buf = sdcard_read_file(SPELL_ROOT_DIR "/config/quotes.txt", &len);
+    s_quote_count = 0;
+    if (s_quotes_buf) {
+        char* p = s_quotes_buf;
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
+        while (*p && s_quote_count < 120) {
+            char* e = strchr(p, '\n');
+            if (e) *e = '\0';
+            size_t l = strlen(p);
+            while (l && (p[l - 1] == '\r' || p[l - 1] == ' ')) p[--l] = '\0';
+            if (l && p[0] != '#') s_quotes[s_quote_count++] = p;
+            if (!e) break;
+            p = e + 1;
+        }
+    }
+    if (s_quote_count == 0) {
+        for (const char* q : BUILTIN_QUOTES) s_quotes[s_quote_count++] = q;
+    }
+    LOGI("LOG", "鼓励的话 %d 句", s_quote_count);
+}
+
+static const char* const DONE_TITLES[] = {"搞定！", "漂亮，全背完了！", "今天的份，完成！", "收工啦！", "全部拿下！",
+                                          "又进步了一点！"};
+
+// 进完成页: 抽标题和一句话; 有没庆祝过的里程碑时先显示里程碑页
+static void enterDoneState(bool allow_milestone) {
+    s_round_count = s_total;
+    s_done_title = DONE_TITLES[esp_random() % (sizeof(DONE_TITLES) / sizeof(DONE_TITLES[0]))];
+    copy_utf8(s_done_quote, sizeof(s_done_quote), s_quote_count ? s_quotes[esp_random() % s_quote_count] : "");
+    s_view_state = VIEW_DONE_STATE;
+    if (allow_milestone && s_total > 0) {
+        s_milestone_idx = study_log_pending_milestone(s_log);
+        if (s_milestone_idx >= 0) s_view_state = VIEW_MILESTONE;
+    }
+}
+
+static void renderDonePage(const int* box_counts) {
+    DonePageInfo info;
+    memset(&info, 0, sizeof(info));
+    info.title = s_done_title ? s_done_title : DONE_TITLES[0];
+    info.nothing_today = s_round_count == 0;
+    info.today_count = s_round_count;
+    info.tomorrow_due = study_count_due(s_progress, s_candidates, s_cand_count, s_today + 1);
+    info.tomorrow_new = newWordsFor(study_count_unseen(s_progress, s_candidates, s_cand_count));
+    info.quote = s_done_quote;
+    info.today_wd = s_rtc_valid ? study_weekday(s_today) : -1;
+    info.week_mask = study_log_week_mask(s_log, s_today);
+    for (int i = 0; i < 7; i++) info.week_days += (info.week_mask >> i) & 1;
+    char note[48] = "";
+    int next = study_log_next_milestone(s_log);
+    int streak = study_log_streak(s_log, s_today);
+    if (next && next - s_log.n <= 7) snprintf(note, sizeof(note), "再背 %d 天就满 %d 天", next - s_log.n, next);
+    else if (streak >= 2) snprintf(note, sizeof(note), "已经连续 %d 天", streak);
+    info.streak_note = note;
+    s_ui->renderDone(box_counts, info);
+}
+
+static void renderMilestonePage() {
+    static const char* const TITLES[] = {"一周啦！", "两周啦！", "一个月啦！", "两个月啦！", "一百天！",
+                                         "半年啦！", "一年啦！", "五百天！", "两年啦！", "一千天！"};
+    static const char* const LINE3[] = {"这不是运气，是你每天的一点点。", "坚持本身，就是很厉害的事。",
+                                        "慢慢来，一直在走就好。"};
+    int i = s_milestone_idx < 0 ? 0 : s_milestone_idx;
+    char l1[64] = "", l2[64];
+    if (s_log.n > 0) {
+        LocalDateTime dt;
+        epoch_to_datetime((int64_t)s_log.days[0] * 86400 + 5 * 3600, dt);  // 学习日以凌晨 4 点为界
+        snprintf(l1, sizeof(l1), "从 %d 月 %d 日到今天，", dt.month, dt.day);
+    }
+    snprintf(l2, sizeof(l2), "你一共背过 %d 个词。", s_store.count);  // 进度表里都是评过分的词
+    s_ui->renderMilestone(study_log_milestone(i), TITLES[i], l1, l2, LINE3[i % 3]);
+}
+
+// 开机问候: 按时间段说话, 每次随机一种说法
+static void showGreeting() {
+    LocalDateTime now;
+    bool ok = rtc_read(now);
+    int h = ok ? now.hour : 12;
+    int wd = ok ? study_weekday(s_today) : 0;
+    int due = s_total;
+    int fresh = 0;
+    for (int i = 0; i < s_total; i++) fresh += s_progress[s_queue[i]].seen ? 0 : 1;
+    char line1[64], line2[64], chip[64] = "";
+    GreetingInfo g;
+    memset(&g, 0, sizeof(g));
+    uint32_t r = esp_random();
+    if (h >= 22 || h < 5) {
+        g.icon = GREET_MOON;
+        g.small = "汇欣，";
+        g.big = (r & 1) ? "还没睡呀？" : "夜深啦";
+    } else if (h < 11) {
+        g.icon = GREET_SUN;
+        static const char* const S[] = {"早呀，", "早上好，", "新的一天，"};
+        g.small = wd >= 5 ? "周末早呀，" : S[r % 3];
+        g.big = "汇欣";
+    } else if (h < 14) {
+        g.icon = GREET_SUN;
+        g.small = "中午好，";
+        g.big = "汇欣";
+    } else if (h < 18) {
+        g.icon = GREET_SUN;
+        g.small = (r & 1) ? "下午好呀，" : "来几个词提提神？";
+        g.big = "汇欣";
+    } else {
+        g.icon = GREET_MOON;
+        g.small = (r & 1) ? "晚上好，" : "今天辛苦啦，";
+        g.big = "汇欣";
+    }
+    if (due == 0) {
+        snprintf(line1, sizeof(line1), "今天的词都背完啦");
+        snprintf(line2, sizeof(line2), "想查词就长按中键");
+    } else if (h >= 22 || h < 5) {
+        snprintf(line1, sizeof(line1), "今天还剩 %d 个", due);
+        snprintf(line2, sizeof(line2), "背完就去睡觉吧");
+    } else {
+        snprintf(line1, sizeof(line1), "今天有 %d 个词在等你", due);
+        if (fresh > 0) snprintf(line2, sizeof(line2), "先来 %d 个新朋友", fresh);
+        else snprintf(line2, sizeof(line2), "都是老朋友，复习一下");
+    }
+    g.line1 = line1;
+    g.line2 = line2;
+    int streak = study_log_streak(s_log, s_today);
+    if (!study_log_has(s_log, s_today)) streak += 1;  // 今天来了就算见面
+    if (streak >= 2) {
+        int next = study_log_next_milestone(s_log);
+        if (next && next - s_log.n == 1 && !study_log_has(s_log, s_today))
+            snprintf(chip, sizeof(chip), "连续第 %d 天 · 今天背完满 %d 天", streak, next);
+        else snprintf(chip, sizeof(chip), "连续第 %d 天见面啦", streak);
+    }
+    g.chip = chip;
+    s_ui->renderGreeting(g);
+    s_epd.displayFull();
+    // 停 2.5 秒; 按任意键直接开始
+    uint32_t t0 = millis();
+    while (millis() - t0 < 2500) {
+        if (s_dial.poll() != EVT_NONE) break;
+        delay(20);
+    }
+}
+
+// 关机页: 从第一盒里随便挑一个词 (有例句的优先); 第一盒是空的就用最后背的那个
+static void pickPowerOffWord(const char** en, const char** ipa, const char** ex) {
+    *en = s_last_en;
+    *ipa = s_last_ipa;
+    *ex = "";
+    if (s_deck.count > 0 && s_progress) {
+        int pick = -1, seen_ex = 0, seen_any = 0;
+        uint32_t r = esp_random();
+        for (int i = 0; i < s_deck.count; i++) {
+            const CardProgress& p = s_progress[i];
+            if (!p.seen || p.box != 1) continue;
+            bool has_ex = s_deck.cards[i].ex[0] != '\0';
+            // 蓄水池抽样: 有例句的优先
+            if (has_ex) {
+                if (r % (uint32_t)(++seen_ex) == 0 || pick < 0 || s_deck.cards[pick].ex[0] == '\0') pick = i;
+            } else if (seen_ex == 0) {
+                if (r % (uint32_t)(++seen_any) == 0 || pick < 0) pick = i;
+            }
+            r = r * 1103515245u + 12345u;
+        }
+        if (pick >= 0) {
+            *en = s_deck.cards[pick].en;
+            *ipa = s_deck.cards[pick].ipa;
+            *ex = s_deck.cards[pick].ex;
+            return;
+        }
+    }
+    if (!(*en)[0] && s_total > 0 && s_current_index < s_total) {
+        *en = currentCard().en;
+        *ipa = currentCard().ipa;
+        *ex = currentCard().ex;
+        return;
+    }
+    // 最后背的那个词: 在词库里找例句
+    for (int i = 0; i < s_deck.count && (*en)[0]; i++)
+        if (strcmp(s_deck.cards[i].en, *en) == 0) *ex = s_deck.cards[i].ex;
+}
+
 void setup() {
     Serial.setRxBufferSize(16384);  // tools/sdsync.py 传文件
     Serial.begin(115200);
@@ -419,13 +675,16 @@ void setup() {
     s_ui->setDirection(s_settings.dir);
 
     // 5. 从 TF 卡加载词库与进度, 排出今天的队列 (没有要过的卡就直接显示完成页)
+    loadStudyLog();
+    loadQuotes();
     if (!loadDeckAtBoot()) s_view_state = VIEW_ERROR;
-    else if (s_total == 0) s_view_state = VIEW_DONE_STATE;
+    else if (s_total == 0) enterDoneState(false);
 
     Serial.println("\n[UI] 绘制第一张卡片正面并执行全刷...");
     s_epd.clearBuffer(0xFF);
     syncBatteryToUi();
     s_usb_powered = s_pmic.isVbusPresent();
+    if (s_view_state != VIEW_ERROR) showGreeting();  // 开机问候, 停 2.5 秒
     updateDisplay(true);
     s_last_activity_ms = millis();
     if (s_view_state != VIEW_ERROR) lookupBootCheck();
@@ -449,8 +708,12 @@ static void advanceCard() {
         rebuildQueue(false);
         LOGI("DAY", "换成新一天的队列: 学习日 %ld, 本轮 %d 张", (long)s_today, s_total);
     }
-    s_view_state = s_current_index >= s_total ? VIEW_DONE_STATE : VIEW_CARD_FRONT;
-    autoSpeakNewCard();
+    if (s_current_index >= s_total) {
+        enterDoneState(true);
+    } else {
+        s_view_state = VIEW_CARD_FRONT;
+        autoSpeakNewCard();
+    }
     updateDisplay(false);
 }
 
@@ -473,6 +736,7 @@ static void handleReviewAction(review_action_t action) {
             snprintf(s_last_ipa, sizeof(s_last_ipa), "%s", currentCard().ipa);
             s_last_box = currentProgress().box;
             uint32_t save_ms = saveProgress();
+            if (study_log_mark(s_log, s_today)) saveStudyLog();  // 今天第一次评分: 记下今天背过
             LOGI("REV", "%s %s -> 盒 %d, 学习日 %ld 到期 (%s, 写进度 %lu ms)", remembered ? "记住了" : "没记住",
                           currentCard().en, currentProgress().box, (long)currentProgress().due_day,
                           s_view_state == VIEW_CARD_FRONT ? "正面直接评" : "看过答案", (unsigned long)save_ms);
@@ -482,6 +746,7 @@ static void handleReviewAction(review_action_t action) {
         case REVIEW_RESTART:
             rebuildQueue(true);  // 再过一遍全部词, 照常评分
             s_view_state = s_total ? VIEW_CARD_FRONT : VIEW_DONE_STATE;
+            if (!s_total) enterDoneState(false);
             autoSpeakNewCard();
             updateDisplay(true);
             break;
@@ -555,16 +820,18 @@ static void handleMenuEvent(input_event_t evt) {
 
 
 // ============================================================================
-// 查单词: 长按拨轮中键进入/退出; BOOT 录音 -> 阿里云百炼识别 -> 离线词典 (spell/dict) -> 可加入"查过的词"
+// 查单词: 长按拨轮中键进入/退出; 发音键录音 -> 阿里云百炼识别 -> 离线词典 (spell/dict)
+// 查到的词加进 "查过的词", 每天背单词时自动混进来
 // ============================================================================
 #define LOOKUP_MAX_SECONDS 6
+#define LOOKUP_IDLE_EXIT_MS 120000  // 查词页 2 分钟没操作: 回背单词并关 Wi-Fi
 #define LOOKUP_REVIEW_MAX 12
 struct LookupReview {
     char heard[64];
     int cand[DICT_MAX_CANDS];
     int ncand;
 };
-enum LookupStage { LK_HOME, LK_LISTEN, LK_BUSY, LK_CANDS, LK_RESULT, LK_MSG };
+enum LookupStage { LK_HOME, LK_LISTEN, LK_BUSY, LK_CANDS, LK_RESULT, LK_MSG, LK_SUMMARY, LK_BROWSE };
 static struct {
     LookupStage stage = LK_HOME;
     ui_view_state_t return_state = VIEW_CARD_FRONT;
@@ -573,9 +840,10 @@ static struct {
     DictIndex dict = {nullptr, 0};
     char busy_title[32];
     char busy_detail[96];
-    char msg_title[32];
+    char msg_title[40];
     char msg_detail[200];
-    char heard[96];
+    char msg_left[40];
+    char msg_right[40];
     int cand[DICT_MAX_CANDS];
     int ncand = 0;
     int sel = 0;
@@ -586,12 +854,25 @@ static struct {
     char status[64];
     bool result_actionable = false;
     bool deck_changed = false;
-    int pending = 0;          // TF 卡里等着回家查的录音个数
+    int pending = 0;                         // TF 卡里等着回家查的录音个数
     LookupReview review[LOOKUP_REVIEW_MAX];  // 回家查完拿不准、要她自己选的
     int nreview = 0;
     int review_pos = 0;
     bool reviewing = false;
+    int added_idx[LOOKUP_REVIEW_MAX];        // 回家查好、直接加进去的词 (词典下标), 可以一个个看
+    char added_word[LOOKUP_REVIEW_MAX][DICT_WORD_MAX];
+    char added_mean[LOOKUP_REVIEW_MAX][48];
+    int nadded = 0;
+    int browse_pos = 0;
+    int unclear = 0;
 } s_lk;
+
+static const char* const EXTRAS_NORMAL[] = {"都不是，重新说"};
+static const char* const EXTRAS_REVIEW[] = {"都不是，重新说", "跳过"};
+
+static bool lookupReviewLeft() { return s_lk.review_pos < s_lk.nreview; }
+
+static bool lookupReadEntry(int i, DictEntry& e);
 
 static void lookupRender() {
     switch (s_lk.stage) {
@@ -599,7 +880,7 @@ static void lookupRender() {
             s_ui->renderLookupHome(wifi_is_connected(), s_lk.pending);
             break;
         case LK_LISTEN:
-            s_ui->renderLookupListening(LOOKUP_MAX_SECONDS);
+            s_ui->renderLookupListening();
             break;
         case LK_BUSY:
             s_ui->renderLookupBusy(s_lk.busy_title, s_lk.busy_detail);
@@ -611,19 +892,39 @@ static void lookupRender() {
                 words[i] = s_lk.cand_entry[i].word;
                 hints[i] = s_lk.cand_hint[i];
             }
-            if (s_lk.reviewing)
-                s_ui->renderLookupCandidates(s_lk.heard, words, hints, s_lk.ncand, s_lk.sel, "外面记下的",
-                                             "上下拨 选择 · 中键 就是这个", "BOOT 都不是, 跳过");
-            else
-                s_ui->renderLookupCandidates(s_lk.heard, words, hints, s_lk.ncand, s_lk.sel);
+            char badge[40] = "";
+            if (s_lk.reviewing) snprintf(badge, sizeof(badge), "外面记下的 · %d/%d", s_lk.review_pos + 1, s_lk.nreview);
+            s_ui->renderLookupCandidates(words, hints, s_lk.ncand, s_lk.reviewing ? EXTRAS_REVIEW : EXTRAS_NORMAL,
+                                         s_lk.reviewing ? 2 : 1, s_lk.sel, badge);
             break;
         }
         case LK_RESULT:
-            s_ui->renderLookupResult(s_lk.result, s_lk.form_of, s_lk.status);
+            s_ui->renderLookupResult(s_lk.result, s_lk.form_of, nullptr, s_lk.status, s_lk.result_actionable,
+                                     "发音键 再查", "", lookupReviewLeft() ? "▼ 继续选" : "长按中键 回去");
             break;
         case LK_MSG:
-            s_ui->renderLookupMessage(s_lk.msg_title, s_lk.msg_detail);
+            s_ui->renderLookupMessage(s_lk.msg_title, s_lk.msg_detail, s_lk.msg_left, s_lk.msg_right);
             break;
+        case LK_SUMMARY: {
+            const char* w[LOOKUP_REVIEW_MAX];
+            const char* m[LOOKUP_REVIEW_MAX];
+            for (int i = 0; i < s_lk.nadded; i++) {
+                w[i] = s_lk.added_word[i];
+                m[i] = s_lk.added_mean[i];
+            }
+            s_ui->renderLookupSummary(w, m, s_lk.nadded, s_lk.nreview - s_lk.review_pos, s_lk.unclear);
+            break;
+        }
+        case LK_BROWSE: {
+            DictEntry e;
+            if (!lookupReadEntry(s_lk.added_idx[s_lk.browse_pos], e)) memset(&e, 0, sizeof(e));
+            char badge[40];
+            snprintf(badge, sizeof(badge), "外面记下的 · %d/%d", s_lk.browse_pos + 1, s_lk.nadded);
+            bool last = s_lk.browse_pos + 1 >= s_lk.nadded;
+            s_ui->renderLookupResult(e, nullptr, badge, nullptr, false, s_lk.browse_pos > 0 ? "▲ 上一个" : "", "",
+                                     !last ? "▼ 下一个" : (lookupReviewLeft() ? "▼ 去选拿不准的" : "▼ 看完了"));
+            break;
+        }
     }
 }
 
@@ -634,15 +935,20 @@ static void lookupBusy(const char* title, const char* detail) {
     updateDisplay(false);
 }
 
-static void lookupMsg(const char* title, const char* detail) {
+// 提示页; left 为空时默认 "发音键 再说一次"
+static void lookupMsg(const char* title, const char* detail, const char* left = nullptr,
+                      const char* right = "长按中键 回去") {
     copy_utf8(s_lk.msg_title, sizeof(s_lk.msg_title), title);
     copy_utf8(s_lk.msg_detail, sizeof(s_lk.msg_detail), detail ? detail : "");
+    copy_utf8(s_lk.msg_left, sizeof(s_lk.msg_left), left ? left : "发音键 再说一次");
+    copy_utf8(s_lk.msg_right, sizeof(s_lk.msg_right), right ? right : "");
     s_lk.stage = LK_MSG;
     updateDisplay(false);
 }
 
 // 从 dict.dat 读第 i 条
 static bool lookupReadEntry(int i, DictEntry& e) {
+    if (i < 0) return false;
     FILE* f = fopen(SPELL_ROOT_DIR "/dict/dict.dat", "rb");
     if (!f) return false;
     char line[1024];
@@ -666,6 +972,40 @@ static bool lookupLoadDict() {
     return true;
 }
 
+// 释义的第一段: "vi. 去, 走, 达到；vt. ..." -> "v. 去，走，达到" (with_pos) 或 "去，走" (只取前两个意思)
+static void lookupFirstSense(const char* zh, char* out, size_t cap, bool with_pos) {
+    char seg[128];
+    const char* end = strstr(zh, "；");
+    size_t len = end ? (size_t)(end - zh) : strlen(zh);
+    if (len >= sizeof(seg)) len = sizeof(seg) - 1;
+    memcpy(seg, zh, len);
+    seg[len] = '\0';
+    const char* s = seg;
+    char pos[8] = "";
+    int k = 0;
+    while (k < 5 && s[k] >= 'a' && s[k] <= 'z') k++;
+    if (k > 0 && s[k] == '.') {
+        memcpy(pos, s, k + 1);
+        pos[k + 1] = '\0';
+        s += k + 1;
+        while (*s == ' ') s++;
+    }
+    size_t o = 0;
+    if (with_pos && pos[0]) o = snprintf(out, cap, "%s ", pos);
+    int commas = 0;
+    for (; *s && o + 4 < cap; s++) {
+        if (*s == ',') {
+            if (!with_pos && ++commas >= 2) break;
+            memcpy(out + o, "，", 3);
+            o += 3;
+            while (s[1] == ' ') s++;
+        } else {
+            out[o++] = *s;
+        }
+    }
+    out[o] = '\0';
+}
+
 // ---- 没网时先录音, 回家再查 ----
 // 录音存在 TF 卡 spell/userdata/pending/p0001_24000.pcm (16 位单声道, 文件名里是采样率)
 #define PENDING_DIR SPELL_ROOT_DIR "/userdata/pending"
@@ -686,8 +1026,7 @@ static int pendingList(char names[][24], int max) {
         }
     }
     closedir(d);
-    // 按文件名排序 (编号就是先后)
-    for (int i = 1; i < n; i++)
+    for (int i = 1; i < n; i++)  // 按文件名排序 (编号就是先后)
         for (int j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
             char t[24];
             memcpy(t, names[j], 24);
@@ -730,7 +1069,8 @@ static bool pendingSave(const int16_t* pcm, size_t frames, uint32_t rate) {
 // ---- 录音与识别 ----
 enum RecResult { REC_OK, REC_ABORT, REC_SILENT, REC_NOMEM };
 
-// 录一段话, 返回单声道 PCM (调用者 free). 刷屏在录音前完成, 录音期间不刷屏 (避免丢音)
+// 录一段话 (最多 6 秒, 发音键提前结束), 返回单声道 PCM (调用者 free)。
+// 刷屏在录音前完成, 录音期间不刷屏 (避免丢音)
 static RecResult lookupRecord(int16_t** out, size_t* out_frames) {
     const uint32_t rate = s_audio.sampleRate();
     const size_t max_frames = (size_t)rate * LOOKUP_MAX_SECONDS;
@@ -801,29 +1141,34 @@ static AsrResult lookupRecognize(const int16_t* pcm, size_t frames, uint32_t rat
     return s_lk.ncand > 0 ? ASR_FOUND : ASR_NOT_FOUND;
 }
 
-// 把 s_lk.cand 读成候选列表 (词 + 提示)
+// 把 s_lk.cand 读成候选列表 (词 + 第一个意思)
 static int lookupLoadCands() {
     int got = 0;
     for (int i = 0; i < s_lk.ncand; i++) {
         DictEntry& e = s_lk.cand_entry[got];
         if (!lookupReadEntry(s_lk.cand[i], e)) continue;
         if (e.lemma[0]) snprintf(s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), "→ %s 的变形", e.lemma);
-        else copy_utf8(s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), e.zh);
+        else lookupFirstSense(e.zh, s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), true);
+        s_lk.cand[got] = s_lk.cand[i];
         got++;
     }
     s_lk.ncand = got;
     return got;
 }
 
-// 变形词换成原形 (went -> go)
-static void lookupResolveLemma(DictEntry& e) {
-    if (!e.lemma[0]) return;
+// 变形词换成原形 (went -> go); 返回原形在词典里的下标 (找不到返回 -1)
+static int lookupResolveLemma(DictEntry& e) {
+    if (!e.lemma[0]) return dict_find(s_lk.dict, e.word);
     int at = dict_find(s_lk.dict, e.lemma);
     DictEntry base;
-    if (at >= 0 && lookupReadEntry(at, base) && !base.lemma[0]) e = base;
+    if (at >= 0 && lookupReadEntry(at, base) && !base.lemma[0]) {
+        e = base;
+        return at;
+    }
+    return -1;
 }
 
-// 把词放进背单词: 已掌握的放回盒 1; 没学过的加进"查过的词"
+// 把词放进背单词: 已掌握的放回盒 1; 没学过的加进 "查过的词"
 enum AddResult { ADD_FAIL, ADD_NEW, ADD_ALREADY_LIST, ADD_BACK_TO_BOX1, ADD_STUDYING };
 static AddResult lookupAddWord(const DictEntry& e) {
     CardProgress p;
@@ -865,27 +1210,67 @@ static void lookupConfirmResult() {
     if (!s_lk.result_actionable) return;
     s_lk.result_actionable = false;
     switch (lookupAddWord(s_lk.result)) {
-        case ADD_NEW: copy_utf8(s_lk.status, sizeof(s_lk.status), "已加入「查过的词」"); break;
-        case ADD_ALREADY_LIST: copy_utf8(s_lk.status, sizeof(s_lk.status), "已在「查过的词」里"); break;
-        case ADD_BACK_TO_BOX1: copy_utf8(s_lk.status, sizeof(s_lk.status), "已放回盒 1 · 今天复习"); break;
-        case ADD_STUDYING: copy_utf8(s_lk.status, sizeof(s_lk.status), "已在背单词里"); break;
+        case ADD_NEW: copy_utf8(s_lk.status, sizeof(s_lk.status), "已加进背单词"); break;
+        case ADD_ALREADY_LIST: copy_utf8(s_lk.status, sizeof(s_lk.status), "已经在背了"); break;
+        case ADD_BACK_TO_BOX1: copy_utf8(s_lk.status, sizeof(s_lk.status), "放回盒 1 · 今天复习"); break;
+        case ADD_STUDYING: copy_utf8(s_lk.status, sizeof(s_lk.status), "已经在背了"); break;
         default: copy_utf8(s_lk.status, sizeof(s_lk.status), "保存失败 · 请检查 TF 卡"); break;
     }
     updateDisplay(false);
 }
 
-// ---- 回家后: 把外面录下的一个个查掉 ----
-// 听得清的直接加进"查过的词"; 拿不准的留给她选 (review)
-static void lookupStartReview();
+// 选中候选词 i 并显示释义; 变形 (went) 显示原形 (go) 的释义
+static void lookupOpenResult(int i) {
+    s_lk.sel = i;
+    DictEntry e = s_lk.cand_entry[i];
+    s_lk.form_of[0] = '\0';
+    if (e.lemma[0]) {
+        DictEntry base = e;
+        lookupResolveLemma(base);
+        if (!base.lemma[0]) {
+            copy_utf8(s_lk.form_of, sizeof(s_lk.form_of), e.word);
+            e = base;
+        }
+    }
+    s_lk.result = e;
+    CardProgress p;
+    s_lk.result_actionable = true;
+    if (store_get(s_store, e.word, p)) {
+        if (p.box >= LEITNER_MASTERED) {
+            copy_utf8(s_lk.status, sizeof(s_lk.status), "已掌握 · 按中键放回盒 1");
+        } else {
+            snprintf(s_lk.status, sizeof(s_lk.status), "已经在背了 · 盒 %d", p.box);
+            s_lk.result_actionable = false;
+        }
+    } else {
+        copy_utf8(s_lk.status, sizeof(s_lk.status), "● 加入背单词");
+    }
+    s_lk.stage = LK_RESULT;
+    updateDisplay(false);
+}
 
-static void lookupMsgSummary(int added, const char* added_words, int unclear, int left) {
-    char d[200];
-    size_t k = 0;
-    if (added > 0) k += snprintf(d + k, sizeof(d) - k, "加进「查过的词」%d 个:\n%s\n", added, added_words);
-    if (s_lk.nreview > 0) k += snprintf(d + k, sizeof(d) - k, "有 %d 个要你选一下 · 按中键\n", s_lk.nreview);
-    if (unclear > 0 && k < sizeof(d)) k += snprintf(d + k, sizeof(d) - k, "有 %d 个没听清, 已删掉\n", unclear);
-    if (left > 0 && k < sizeof(d)) snprintf(d + k, sizeof(d) - k, "网络断了, 还剩 %d 个下次再查", left);
-    lookupMsg("外面记下的词查好了", d);
+// ---- 回家后: 把外面录下的一个个查掉 ----
+// 听得清的直接加进背单词 (查好了页面能一个个看); 拿不准的留给她选
+static void lookupStartReview() {
+    if (!lookupReviewLeft()) {
+        s_lk.nreview = 0;
+        s_lk.review_pos = 0;
+        s_lk.reviewing = false;
+        lookupMsg("都处理好了", "新词明天会出现在背单词里", "发音键 再查");
+        return;
+    }
+    LookupReview& rv = s_lk.review[s_lk.review_pos];
+    s_lk.ncand = rv.ncand;
+    memcpy(s_lk.cand, rv.cand, sizeof(int) * rv.ncand);
+    if (lookupLoadCands() == 0) {
+        s_lk.review_pos++;
+        lookupStartReview();
+        return;
+    }
+    s_lk.sel = 0;
+    s_lk.reviewing = true;
+    s_lk.stage = LK_CANDS;
+    updateDisplay(false);
 }
 
 // 返回 true 表示处理过 (屏幕已显示结果)
@@ -894,12 +1279,15 @@ static bool lookupProcessPending() {
     int n = pendingList(names, PENDING_MAX);
     if (n == 0 || !s_lk.cfg_ok || !wifi_is_connected()) return false;
     char detail[64];
-    snprintf(detail, sizeof(detail), "共 %d 个, 每个几秒钟", n);
-    lookupBusy("正在查外面记下的词", detail);
+    snprintf(detail, sizeof(detail), "共 %d 个，每个几秒钟", n);
+    lookupBusy("在查外面记下的词", detail);
 
-    int added = 0, unclear = 0, left = 0;
-    char added_words[120] = "";
+    int left = 0;
     s_lk.nreview = 0;
+    s_lk.review_pos = 0;
+    s_lk.nadded = 0;
+    s_lk.browse_pos = 0;
+    s_lk.unclear = 0;
     for (int i = 0; i < n; i++) {
         char path[96];
         snprintf(path, sizeof(path), PENDING_DIR "/%s", names[i]);
@@ -924,19 +1312,22 @@ static bool lookupProcessPending() {
         }
         unlink(path);
         if (r != ASR_FOUND) {
-            unclear++;
+            s_lk.unclear++;
             continue;
         }
         DictEntry e;
         bool exact = lookupReadEntry(s_lk.cand[0], e) && strcmp(e.word, q) == 0;
         if (exact) {
-            lookupResolveLemma(e);
-            AddResult ar = lookupAddWord(e);
-            if (ar != ADD_FAIL) {
-                added++;
-                size_t l = strlen(added_words);
-                if (l + strlen(e.word) + 3 < sizeof(added_words))
-                    snprintf(added_words + l, sizeof(added_words) - l, "%s%s", l ? ", " : "", e.word);
+            int at = lookupResolveLemma(e);
+            if (lookupAddWord(e) != ADD_FAIL && s_lk.nadded < LOOKUP_REVIEW_MAX) {
+                bool dup = false;
+                for (int k = 0; k < s_lk.nadded; k++) dup |= strcmp(s_lk.added_word[k], e.word) == 0;
+                if (!dup) {
+                    s_lk.added_idx[s_lk.nadded] = at;
+                    copy_utf8(s_lk.added_word[s_lk.nadded], DICT_WORD_MAX, e.word);
+                    lookupFirstSense(e.zh, s_lk.added_mean[s_lk.nadded], 48, false);
+                    s_lk.nadded++;
+                }
             }
         } else if (s_lk.nreview < LOOKUP_REVIEW_MAX) {
             LookupReview& rv = s_lk.review[s_lk.nreview++];
@@ -945,32 +1336,18 @@ static bool lookupProcessPending() {
             memcpy(rv.cand, s_lk.cand, sizeof(int) * s_lk.ncand);
         }
     }
-    s_lk.review_pos = 0;
-    lookupMsgSummary(added, added_words, unclear, left);
-    return true;
-}
-
-// 依次让她选拿不准的词
-static void lookupStartReview() {
-    if (s_lk.review_pos >= s_lk.nreview) {
-        s_lk.nreview = 0;
-        s_lk.reviewing = false;
-        lookupMsg("都处理好了", "BOOT 说一个新词\n长按中键 回去背单词");
-        return;
+    s_lk.pending = pendingCount();
+    if (s_lk.nadded == 0 && s_lk.nreview == 0) {
+        char d[160];
+        size_t k = 0;
+        if (s_lk.unclear) k += snprintf(d + k, sizeof(d) - k, "%d 个没听清，已经删掉了\n", s_lk.unclear);
+        if (left) snprintf(d + k, sizeof(d) - k, "网络断了，还剩 %d 个下次再查", left);
+        lookupMsg("外面记下的词", d, "发音键 查新词");
+        return true;
     }
-    LookupReview& rv = s_lk.review[s_lk.review_pos];
-    s_lk.ncand = rv.ncand;
-    memcpy(s_lk.cand, rv.cand, sizeof(int) * rv.ncand);
-    if (lookupLoadCands() == 0) {
-        s_lk.review_pos++;
-        lookupStartReview();
-        return;
-    }
-    snprintf(s_lk.heard, sizeof(s_lk.heard), "(%d/%d) %s", s_lk.review_pos + 1, s_lk.nreview, rv.heard);
-    s_lk.sel = 0;
-    s_lk.reviewing = true;
-    s_lk.stage = LK_CANDS;
+    s_lk.stage = LK_SUMMARY;
     updateDisplay(false);
+    return true;
 }
 
 static void lookupEnter() {
@@ -981,7 +1358,7 @@ static void lookupEnter() {
     if (!s_lk.dict.data) {
         lookupBusy("正在打开词典", "第一次要几秒钟");
         if (!lookupLoadDict()) {
-            lookupMsg("没有找到词典", "TF 卡里缺少 spell/dict 文件夹\n请把新的词库包拷进 TF 卡");
+            lookupMsg("没有找到词典", "TF 卡里缺少 spell/dict 文件夹\n请把新的词库包拷进 TF 卡", "");
             return;
         }
     }
@@ -990,7 +1367,7 @@ static void lookupEnter() {
     s_lk.cfg_ok = lookup_config_parse(txt, len, s_lk.cfg);
     free(txt);
     if (!s_lk.cfg_ok) {
-        lookupMsg("还没设置好", "请在 TF 卡的 spell/config/lookup.txt\n填写 Wi-Fi 名称、密码和 API Key\n(可参考 lookup.example.txt)");
+        lookupMsg("还没设置好", "请在 TF 卡的 spell/config/lookup.txt\n填写 Wi-Fi 名称、密码和 API Key", "");
         return;
     }
     if (!wifi_is_connected()) {
@@ -998,10 +1375,7 @@ static void lookupEnter() {
         wifi_connect(s_lk.cfg.wifi_ssid, s_lk.cfg.wifi_password, 15000);
     }
     s_lk.pending = pendingCount();
-    if (lookupProcessPending()) {
-        s_lk.pending = pendingCount();
-        return;
-    }
+    if (lookupProcessPending()) return;
     s_lk.stage = LK_HOME;
     updateDisplay(false);
 }
@@ -1026,46 +1400,22 @@ static void lookupBootCheck() {
 static void lookupExit() {
     wifi_off();
     s_lk.reviewing = false;
+    s_lk.nreview = 0;
+    s_lk.review_pos = 0;
+    s_lk.nadded = 0;
     if (s_lk.deck_changed) {
         s_lk.deck_changed = false;
-        if (strcmp(s_settings.deck_id, LOOKUP_DECK_ID) == 0) switchDeck(LOOKUP_DECK_ID);  // 重新读入新加的词
+        switchDeck(s_settings.deck_id);  // 新查的词混进今天的背单词
+        s_lk.return_state = s_total ? VIEW_CARD_FRONT : VIEW_DONE_STATE;
+    } else if (s_progress) {
+        store_load_deck(s_store, s_deck, s_progress);  // 查词时可能改了进度 (放回盒 1)
     }
-    if (s_progress) store_load_deck(s_store, s_deck, s_progress);  // 查词时可能改了进度 (放回盒 1)
     s_view_state = s_lk.return_state;
     if (s_view_state == VIEW_CARD_FRONT || s_view_state == VIEW_CARD_BACK) {
-        if (s_total == 0) s_view_state = VIEW_DONE_STATE;
+        if (s_total == 0 || s_current_index >= s_total) s_view_state = VIEW_DONE_STATE;
     }
+    if (s_view_state == VIEW_DONE_STATE) enterDoneState(false);
     updateDisplay(true);
-}
-
-// 选中候选词 i 并显示释义; 变形 (went) 显示原形 (go) 的释义
-static void lookupOpenResult(int i) {
-    s_lk.sel = i;
-    DictEntry e = s_lk.cand_entry[i];
-    s_lk.form_of[0] = '\0';
-    if (e.lemma[0]) {
-        DictEntry base = e;
-        lookupResolveLemma(base);
-        if (!base.lemma[0]) {
-            copy_utf8(s_lk.form_of, sizeof(s_lk.form_of), e.word);
-            e = base;
-        }
-    }
-    s_lk.result = e;
-    CardProgress p;
-    s_lk.result_actionable = true;
-    if (store_get(s_store, e.word, p)) {
-        if (p.box >= LEITNER_MASTERED) {
-            copy_utf8(s_lk.status, sizeof(s_lk.status), "已掌握 · 按中键放回盒 1");
-        } else {
-            snprintf(s_lk.status, sizeof(s_lk.status), "已在背单词里 · 盒 %d", p.box);
-            s_lk.result_actionable = false;
-        }
-    } else {
-        copy_utf8(s_lk.status, sizeof(s_lk.status), "● 按中键 · 加入背单词");
-    }
-    s_lk.stage = LK_RESULT;
-    updateDisplay(false);
 }
 
 // 录音 -> (有网) 识别 -> 查词典; (没网) 存起来回家再查
@@ -1087,7 +1437,7 @@ static void lookupListen() {
     switch (lookupRecord(&buf, &frames)) {
         case REC_ABORT: lookupExit(); return;
         case REC_NOMEM: lookupMsg("没法录音", "内存不足或音频芯片没有启动"); return;
-        case REC_SILENT: lookupMsg("没听到声音", "请靠近机器, 按 BOOT 再说一次"); return;
+        case REC_SILENT: lookupMsg("没听到声音", "靠近一点，再按发音键说一次"); return;
         case REC_OK: break;
     }
 
@@ -1097,14 +1447,14 @@ static void lookupListen() {
         s_lk.pending = pendingCount();
         char d[200];
         if (saved)
-            snprintf(d, sizeof(d), "现在没有网\n回家连上 Wi-Fi 后会自动帮你查\n已经记下 %d 个词", s_lk.pending);
+            snprintf(d, sizeof(d), "现在没有网\n回家连上 Wi-Fi 会自动帮你查\n已经记下 %d 个词", s_lk.pending);
         else
-            snprintf(d, sizeof(d), "已经记了 %d 个, 存不下了\n回家查完再记", s_lk.pending);
-        lookupMsg(saved ? "已记下" : "记不下了", d);
+            snprintf(d, sizeof(d), "已经记了 %d 个，存不下了\n回家查完再记", s_lk.pending);
+        lookupMsg(saved ? "已记下" : "记不下了", d, "发音键 再记一个");
         return;
     }
 
-    lookupBusy("识别中", "请稍等");
+    lookupBusy("识别中", "马上就好");
     char text[256], q[64], err[128];
     AsrResult r = lookupRecognize(buf, frames, rate, text, sizeof(text), q, sizeof(q), err, sizeof(err));
     if (r == ASR_NET_FAIL) {
@@ -1112,25 +1462,24 @@ static void lookupListen() {
         bool saved = pendingSave(buf, frames, rate);
         free(buf);
         char d[200];
-        snprintf(d, sizeof(d), "%s\n%s", err, saved ? "已经先记下, 下次有网时自动再查" : "");
+        snprintf(d, sizeof(d), "%s\n%s", err, saved ? "已经先记下，下次有网时自动再查" : "");
         lookupMsg("识别失败", d);
         return;
     }
     free(buf);
     s_last_activity_ms = millis();
     if (r == ASR_UNCLEAR) {
-        lookupMsg("没听清", "再按一下 BOOT 说一次\n不会读的词, 可以一个一个念字母\nW - O - N - D - E - R");
+        lookupMsg("没听清", "再按发音键说一次\n不会读就一个一个念字母");
         return;
     }
     if (r == ASR_NOT_FOUND) {
         char d[200];
-        snprintf(d, sizeof(d), "听到: %s\n可以再说一次, 或者念字母", text);
+        snprintf(d, sizeof(d), "听到的是 “%s”\n可以再说一次，或者念字母", text);
         lookupMsg("没找到这个词", d);
         return;
     }
-    copy_utf8(s_lk.heard, sizeof(s_lk.heard), text);
     if (lookupLoadCands() == 0) {
-        lookupMsg("词典读取失败", "请检查 TF 卡里的 spell/dict 文件夹");
+        lookupMsg("词典读取失败", "请检查 TF 卡里的 spell/dict 文件夹", "");
         return;
     }
     s_lk.sel = 0;
@@ -1147,60 +1496,91 @@ static void lookupHandle(input_event_t evt) {
         lookupExit();
         return;
     }
-    // 回家选词时: 中键 = 就是这个 (直接加进背单词), BOOT = 都不是, 跳过
-    if (s_lk.reviewing && s_lk.stage == LK_CANDS) {
-        if (evt == EVT_DIAL_UP) s_lk.sel = (s_lk.sel + s_lk.ncand - 1) % s_lk.ncand;
-        else if (evt == EVT_DIAL_DOWN) s_lk.sel = (s_lk.sel + 1) % s_lk.ncand;
-        else if (evt == EVT_DIAL_CONFIRM || evt == EVT_BOOT_CLICK) {
+    switch (s_lk.stage) {
+        case LK_SUMMARY:
             if (evt == EVT_DIAL_CONFIRM) {
-                DictEntry e = s_lk.cand_entry[s_lk.sel];
-                lookupResolveLemma(e);
-                lookupAddWord(e);
+                if (s_lk.nadded > 0) {
+                    s_lk.browse_pos = 0;
+                    s_lk.stage = LK_BROWSE;
+                    updateDisplay(false);
+                } else {
+                    lookupStartReview();
+                }
+            } else if (evt == EVT_BOOT_CLICK) {
+                lookupListen();
             }
-            s_lk.review_pos++;
-            lookupStartReview();
             return;
-        } else return;
-        updateDisplay(false);
-        return;
-    }
-    if (s_lk.stage == LK_MSG && s_lk.nreview > 0 && s_lk.review_pos < s_lk.nreview && evt == EVT_DIAL_CONFIRM) {
-        lookupStartReview();
-        return;
-    }
-    if (evt == EVT_BOOT_CLICK) {
-        lookupListen();
-        return;
-    }
-    if (s_lk.stage == LK_CANDS && s_lk.ncand > 0) {
-        if (evt == EVT_DIAL_UP) s_lk.sel = (s_lk.sel + s_lk.ncand - 1) % s_lk.ncand;
-        else if (evt == EVT_DIAL_DOWN) s_lk.sel = (s_lk.sel + 1) % s_lk.ncand;
-        else if (evt == EVT_DIAL_CONFIRM) {
-            lookupOpenResult(s_lk.sel);
+        case LK_BROWSE:
+            if (evt == EVT_DIAL_UP && s_lk.browse_pos > 0) {
+                s_lk.browse_pos--;
+                updateDisplay(false);
+            } else if (evt == EVT_DIAL_DOWN || evt == EVT_DIAL_CONFIRM) {
+                if (s_lk.browse_pos + 1 < s_lk.nadded) {
+                    s_lk.browse_pos++;
+                    updateDisplay(false);
+                } else {
+                    lookupStartReview();
+                }
+            } else if (evt == EVT_BOOT_CLICK) {
+                lookupListen();
+            }
             return;
-        } else return;
-        updateDisplay(false);
-    } else if (s_lk.stage == LK_RESULT) {
-        if (evt == EVT_DIAL_CONFIRM) lookupConfirmResult();
-        else if (evt == EVT_DIAL_UP && s_lk.ncand > 1) {
-            s_lk.stage = LK_CANDS;
-            updateDisplay(false);
+        case LK_CANDS: {
+            const int n_extra = s_lk.reviewing ? 2 : 1;
+            const int total = s_lk.ncand + n_extra;
+            if (evt == EVT_DIAL_UP) {
+                s_lk.sel = (s_lk.sel + total - 1) % total;
+                updateDisplay(false);
+            } else if (evt == EVT_DIAL_DOWN) {
+                s_lk.sel = (s_lk.sel + 1) % total;
+                updateDisplay(false);
+            } else if (evt == EVT_BOOT_CLICK || (evt == EVT_DIAL_CONFIRM && s_lk.sel == s_lk.ncand)) {
+                // 都不是, 重新说 (回家选词时这一个就算过了)
+                if (s_lk.reviewing) s_lk.review_pos++;
+                lookupListen();
+            } else if (evt == EVT_DIAL_CONFIRM && s_lk.sel > s_lk.ncand) {
+                s_lk.review_pos++;  // 跳过
+                lookupStartReview();
+            } else if (evt == EVT_DIAL_CONFIRM) {
+                if (s_lk.reviewing) {
+                    DictEntry e = s_lk.cand_entry[s_lk.sel];
+                    lookupResolveLemma(e);
+                    lookupAddWord(e);
+                    s_lk.review_pos++;
+                    lookupStartReview();
+                } else {
+                    lookupOpenResult(s_lk.sel);
+                }
+            }
+            return;
         }
+        case LK_RESULT:
+            if (evt == EVT_DIAL_CONFIRM) lookupConfirmResult();
+            else if (evt == EVT_DIAL_UP && s_lk.ncand > 1) {
+                s_lk.stage = LK_CANDS;
+                updateDisplay(false);
+            } else if (evt == EVT_DIAL_DOWN && lookupReviewLeft()) {
+                lookupStartReview();
+            } else if (evt == EVT_BOOT_CLICK) {
+                lookupListen();
+            }
+            return;
+        case LK_MSG:
+            if (evt == EVT_DIAL_CONFIRM && lookupReviewLeft()) lookupStartReview();
+            else if (evt == EVT_BOOT_CLICK) lookupListen();
+            return;
+        default:
+            if (evt == EVT_BOOT_CLICK) lookupListen();
+            return;
     }
 }
 // 电源键长按关机: 全刷关机页 (断电后画面保留) -> 屏幕休眠 -> AXP2101 软关机
 static void powerOffDevice() {
     if (s_view_state == VIEW_MENU_MODAL) applyMenuSettings();
-    const char* off_en = s_last_en;
-    const char* off_ipa = s_last_ipa;
-    int off_box = s_last_box;
-    if (!off_en[0] && s_total > 0 && s_current_index < s_total) {  // 本次开机还没评过分: 用当前这张
-        off_en = currentCard().en;
-        off_ipa = currentCard().ipa;
-        off_box = currentProgress().box;
-    }
+    const char *off_en, *off_ipa, *off_ex;
+    pickPowerOffWord(&off_en, &off_ipa, &off_ex);
     uint32_t t0 = millis();
-    s_ui->renderPowerOff(off_en, off_ipa, off_box);
+    s_ui->renderPowerOff(off_en, off_ipa, off_ex);
     uint32_t render_ms = millis() - t0;
     s_epd.displayFull();
     s_epd.sleep();
@@ -1313,7 +1693,9 @@ void loop() {
         if (cmd == 's') enterLightSleep(5000);  // 调试: 强制浅睡眠 5 秒 (插 USB 时也执行)
         if (cmd == 'g') {  // 调试: 只在画布上画关机页并计时, 不关机, 然后全刷恢复当前页面
             uint32_t t0 = millis();
-            s_ui->renderPowerOff();
+            const char *e1, *e2, *e3;
+            pickPowerOffWord(&e1, &e2, &e3);
+            s_ui->renderPowerOff(e1, e2, e3);
             Serial.printf("[UI] 关机页绘制 %lu ms\n", (unsigned long)(millis() - t0));
             updateDisplay(true);
         }
@@ -1366,6 +1748,13 @@ void loop() {
             handleMenuEvent(evt);
         } else if (s_view_state == VIEW_LOOKUP) {
             lookupHandle(evt);
+        } else if (s_view_state == VIEW_MILESTONE) {
+            if (evt == EVT_DIAL_CONFIRM || evt == EVT_DIAL_DOWN) {  // 庆祝完 -> 完成页
+                if (s_milestone_idx >= 0) s_log.shown |= 1u << s_milestone_idx;
+                saveStudyLog();
+                s_view_state = VIEW_DONE_STATE;
+                updateDisplay(false);
+            }
         } else switch (evt) {
             case EVT_DIAL_UP:
             case EVT_DIAL_CONFIRM:
@@ -1408,10 +1797,28 @@ void loop() {
         checkDayChange();
         int pct = s_pmic.getBatteryPercent();
         bool charging = s_pmic.isCharging();
+        if (pct >= 0 && pct <= 2 && !charging && !s_usb_powered) {
+            // 快没电了: 存好进度, 显示没电页再关机 (断电后画面保留)
+            LOGW("PWR", "电量 %d%%, 自动关机", pct);
+            if (s_view_state == VIEW_MENU_MODAL) applyMenuSettings();
+            s_ui->renderLowBattery();
+            s_epd.displayFull();
+            s_epd.sleep();
+            Serial.flush();
+            s_pmic.powerOff();
+            delay(3000);
+        }
         if (pct != s_shown_battery || charging != s_shown_charging) {
             LOGI("PWR", "电量 %d%% -> %d%%, 充电 %d -> %d", s_shown_battery, pct, s_shown_charging, charging);
             updateDisplay(false);
         }
+    }
+
+    // 查词页 2 分钟没操作: 回背单词, 关掉 Wi-Fi 省电
+    if (s_view_state == VIEW_LOOKUP && millis() - s_last_activity_ms > LOOKUP_IDLE_EXIT_MS) {
+        LOGI("LOOKUP", "2 分钟没操作, 回到背单词");
+        lookupExit();
+        s_last_activity_ms = millis();
     }
 
     if (!s_epd.isAsleep() && millis() - s_last_activity_ms > EPD_IDLE_SLEEP_MS) {
