@@ -56,7 +56,7 @@ void FlashcardUI::drawMicIcon(int cx, int cy, bool filled) {
     _canvas.fillRect(cx - 16, cy + 37, 33, 5, ink);      // 底座
 }
 
-void FlashcardUI::renderLookupHome(bool wifi_ok) {
+void FlashcardUI::renderLookupHome(bool wifi_ok, int pending) {
     _canvas.clear(true);
     drawLookupHeader();
     drawMicIcon(UI_WIDTH / 2, 190, false);
@@ -69,7 +69,15 @@ void FlashcardUI::renderLookupHome(bool wifi_ok) {
     _canvas.drawStringCentered(512, "W - O - N - D - E - R", Font32, true);
     _canvas.drawDottedHLine(80, 560, UI_WIDTH - 160, 5, true);
 
-    _canvas.drawStringCentered(632, wifi_ok ? "Wi-Fi 已连接" : "Wi-Fi 未连接 · 请检查 TF 卡里的配置", Font24, true);
+    if (wifi_ok) {
+        _canvas.drawStringCentered(620, "Wi-Fi 已连接", Font24, true);
+    } else {
+        _canvas.drawStringCentered(606, "现在没有网 · 说的词会先记下来", Font24, true);
+        char pb[64];
+        if (pending > 0) snprintf(pb, sizeof(pb), "已记下 %d 个 · 回家连上 Wi-Fi 自动查", pending);
+        else snprintf(pb, sizeof(pb), "回家连上 Wi-Fi 后自动帮你查");
+        _canvas.drawStringCentered(644, pb, Font24, true);
+    }
     _canvas.drawFastHLine(16, 712, UI_WIDTH - 32, true);
     _canvas.drawStringCentered(730, "长按中键  回到背单词", Font24, true);
 }
@@ -101,11 +109,11 @@ void FlashcardUI::renderLookupBusy(const char* title, const char* detail) {
 }
 
 void FlashcardUI::renderLookupCandidates(const char* heard, const char* const* words, const char* const* hints, int n,
-                                         int sel) {
+                                         int sel, const char* label, const char* foot1, const char* foot2) {
     _canvas.clear(true);
     drawLookupHeader();
     char buf[96];
-    snprintf(buf, sizeof(buf), "听到: %s", heard ? heard : "");
+    snprintf(buf, sizeof(buf), "%s: %s", label ? label : "听到", heard ? heard : "");
     _canvas.drawStringCentered(64, buf, Font24, true);
     _canvas.drawDottedHLine(34, 106, UI_WIDTH - 68, 5, true);
 
@@ -131,8 +139,8 @@ void FlashcardUI::renderLookupCandidates(const char* heard, const char* const* w
         }
     }
     _canvas.drawFastHLine(16, 712, UI_WIDTH - 32, true);
-    _canvas.drawStringCentered(722, "上下拨 选择 · 中键 查看", Font24, true);
-    _canvas.drawStringCentered(756, "BOOT 重说 · 长按中键 回去背词", Font24, true);
+    _canvas.drawStringCentered(722, foot1 ? foot1 : "上下拨 选择 · 中键 查看", Font24, true);
+    _canvas.drawStringCentered(756, foot2 ? foot2 : "BOOT 重说 · 长按中键 回去背词", Font24, true);
 }
 
 void FlashcardUI::renderLookupResult(const DictEntry& e, const char* form_of, const char* status) {
@@ -161,7 +169,12 @@ void FlashcardUI::renderLookupResult(const DictEntry& e, const char* form_of, co
     y += 184;
     _canvas.drawString(34, y, "◆ 中文释义", Font24, true);
     y = _canvas.drawStringWrapped(34, y + 34, UI_WIDTH - 68, 6, e.zh, Font24, true, y + 34 + 4 * 30) + 14;
-    if (e.def[0] && y < 520) {
+    if (e.ex_en[0] && y < 500) {
+        // 有例句就显示例句 (英文 + 中文), 没有才显示英文释义
+        _canvas.drawString(34, y, "◆ 例句", Font24, true);
+        y = _canvas.drawStringWrapped(34, y + 34, UI_WIDTH - 68, 4, e.ex_en, Font24, true, 560) + 6;
+        if (e.ex_zh[0] && y < 580) _canvas.drawStringWrapped(34, y, UI_WIDTH - 68, 4, e.ex_zh, Font24, true, 600);
+    } else if (e.def[0] && y < 520) {
         _canvas.drawString(34, y, "◆ English", Font24, true);
         _canvas.drawStringWrapped(34, y + 34, UI_WIDTH - 68, 4, e.def, Font20, true, 600);
     }
@@ -194,4 +207,74 @@ void FlashcardUI::renderLookupMessage(const char* title, const char* detail) {
     }
     _canvas.drawFastHLine(16, 712, UI_WIDTH - 32, true);
     _canvas.drawStringCentered(730, "BOOT 再说一次 · 长按中键 回去背词", Font24, true);
+}
+
+void FlashcardUI::renderLookupSpell(const char* typed, char cur, const char* const* words, const char* const* hints,
+                                    int n, bool offline) {
+    _canvas.clear(true);
+    drawLookupHeader();
+    _canvas.drawStringCentered(58, offline ? "没有网 · 用转盘拼字母" : "转盘拼字母", Font24, true);
+
+    // 已拼的字母 + 光标
+    char shown[64];
+    size_t tl = strlen(typed);
+    size_t k = 0;
+    for (size_t i = 0; i < tl && k + 3 < sizeof(shown); i++) {
+        shown[k++] = (char)(typed[i] - 32 * (typed[i] >= 'a' && typed[i] <= 'z'));
+        shown[k++] = ' ';
+    }
+    shown[k++] = '_';
+    shown[k] = '\0';
+    _canvas.drawRoundRect(24, 100, UI_WIDTH - 48, 92, 16, true);
+    _canvas.drawRoundRect(25, 101, UI_WIDTH - 50, 90, 15, true);
+    const FontDef& tf = _canvas.measureStringWidth(shown, Font64) <= UI_WIDTH - 80 ? Font64 : Font32;
+    _canvas.drawStringCentered(146 - tf.height / 2, shown, tf, true);
+
+    // 字母转盘: 当前字母放大反白, 两边各 3 个
+    const int cy = 214, cell = 58, big = 92;
+    int cx = UI_WIDTH / 2;
+    _canvas.fillRoundRect(cx - big / 2, cy, big, big, 18, true);
+    char one[2] = {(char)(cur - 32 * (cur >= 'a' && cur <= 'z')), 0};
+    _canvas.drawString(cx - _canvas.measureStringWidth(one, Font64) / 2, cy + (big - Font64.height) / 2, one, Font64,
+                       false);
+    for (int s = 1; s <= 3; s++) {
+        for (int dir = -1; dir <= 1; dir += 2) {
+            int idx = ((cur - 'a') + dir * s + 26) % 26;
+            char c[2] = {(char)('A' + idx), 0};
+            int x = cx + dir * (big / 2 + 8 + (s - 1) * (cell + 4) + cell / 2);
+            const FontDef& f = s == 1 ? Font32 : Font24;
+            _canvas.drawString(x - _canvas.measureStringWidth(c, f) / 2, cy + (big - f.height) / 2, c, f, true);
+        }
+    }
+    // 上下小三角: 表示拨轮可转
+    int tx[3] = {cx - 10, cx + 10, cx}, ty1[3] = {cy - 4, cy - 4, cy - 14}, ty2[3] = {cy + big + 4, cy + big + 4, cy + big + 14};
+    (void)ty1;
+    _canvas.fillPolygon(tx, ty2, 3, true);
+
+    // 候选词
+    int y = 336;
+    _canvas.drawString(34, y, n > 0 ? "◆ 可能是" : "◆ 再多拼几个字母", Font24, true);
+    _canvas.drawDottedHLine(34, y + 34, UI_WIDTH - 68, 5, true);
+    y += 46;
+    for (int i = 0; i < n && y < 640; i++) {
+        _canvas.drawString(40, y, words[i], Font32, true);
+        int ww = _canvas.measureStringWidth(words[i], Font32);
+        if (hints && hints[i] && *hints[i]) {
+            char h[64];
+            snprintf(h, sizeof(h), "%s", hints[i]);
+            int room = UI_WIDTH - 40 - ww - 20 - 34;
+            while (strlen(h) > 3 && _canvas.measureStringWidth(h, Font24) > room) {
+                size_t l = strlen(h) - 1;
+                while (l > 0 && ((unsigned char)h[l] & 0xC0) == 0x80) l--;
+                h[l] = '\0';
+            }
+            _canvas.drawString(40 + ww + 20, y + 6, h, Font24, true);
+        }
+        y += 52;
+    }
+
+    _canvas.drawFastHLine(16, 676, UI_WIDTH - 32, true);
+    _canvas.drawStringCentered(688, "上下拨 换字母 · 按中键 加上这个字母", Font24, true);
+    _canvas.drawStringCentered(722, "BOOT 删一个 · 长按中键 去选词", Font24, true);
+    _canvas.drawStringCentered(756, offline ? "有网时还是可以用说的" : "", Font16, true);
 }
