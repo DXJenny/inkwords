@@ -102,6 +102,35 @@ bool deck_parse(const char* json, size_t len, Deck& out, char* err, size_t err_l
     return true;
 }
 
+static bool same_word(const char* a, const char* b) {
+    for (; *a && *b; a++, b++) {
+        char x = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+        char y = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
+int deck_merge(Deck& base, const Deck& extra) {
+    int add = 0;
+    for (int i = 0; i < extra.count; i++) {
+        bool dup = false;
+        for (int j = 0; j < base.count && !dup; j++) dup = same_word(base.cards[j].en, extra.cards[i].en);
+        if (!dup) add++;
+    }
+    if (add == 0) return 0;
+    WordCard* cards = (WordCard*)big_realloc(base.cards, (base.count + add) * sizeof(WordCard));
+    if (!cards) return -1;
+    base.cards = cards;
+    int n = base.count;
+    for (int i = 0; i < extra.count; i++) {
+        bool dup = false;
+        for (int j = 0; j < n && !dup; j++) dup = same_word(base.cards[j].en, extra.cards[i].en);
+        if (!dup) base.cards[base.count++] = extra.cards[i];
+    }
+    return add;
+}
+
 void deck_free(Deck& deck) {
     free(deck.cards);
     deck.cards = nullptr;

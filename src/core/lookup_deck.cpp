@@ -27,6 +27,7 @@ size_t lookup_deck_add(const char* json_in, size_t len, const DictEntry& e, cons
     if (e.ipa[0]) c["ipa"] = e.ipa;
     c["zh"] = e.zh;
     if (e.def[0]) c["def"] = e.def;
+    if (e.ex_en[0]) c["ex"] = e.ex_en;
     if (cat && *cat) c["cat"] = cat;
     doc["count"] = cards.size();
     size_t need = measureJson(doc) + 1;
