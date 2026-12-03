@@ -3,124 +3,13 @@
 #include <string.h>
 #include <math.h>
 
-// 正背面最底部那行提示的位置, 两面一致, 翻面时不跳
-static const int FOOTER_Y = 754;
+// 书页风: 左对齐的衬线大字, 细线分隔, 大量留白; 每页底部同一位置一条按键栏
+static const int MARGIN = 32;
+static const int KEYBAR_LINE_Y = 722;
+static const int KEYBAR_TEXT_Y = 742;
+static const int CONTENT_BOTTOM = 708;  // 正文不越过这里
 
-void FlashcardUI::drawBattery(int x, int y, int percent, bool charging) {
-    // 电池外壳 22 x 12, 圆角 2
-    _canvas.drawRoundRect(x, y, 22, 12, 2, true);
-    // 电池正极小凸起 2 x 6
-    _canvas.fillRect(x + 22, y + 3, 2, 6, true);
-    // 内部电量格 (长 16px, 高 8px)
-    int fill_w = (percent * 16) / 100;
-    if (fill_w < 2 && percent > 0) fill_w = 2;
-    if (fill_w > 16) fill_w = 16;
-    if (fill_w > 0) {
-        _canvas.fillRect(x + 3, y + 2, fill_w, 8, true);
-    }
-
-    // 充电中: 在 16x8 电量格上反色叠加闪电, 电量填充仍可辨认
-    if (charging) {
-        static const char* const BOLT[8] = {
-            ".........##.....",
-            ".......###......",
-            ".....####.......",
-            "...##########...",
-            ".......####.....",
-            "......###.......",
-            ".....##.........",
-            "....#...........",
-        };
-        for (int row = 0; row < 8; row++) {
-            for (int col = 0; col < 16; col++) {
-                if (BOLT[row][col] != '#') continue;
-                int px = x + 3 + col, py = y + 2 + row;
-                _canvas.drawPixel(px, py, !_canvas.getPixel(px, py));
-            }
-        }
-    }
-}
-
-// 线框圆角按钮 (避免大面积实心黑: 局刷翻转时会留下明显残影)
-void FlashcardUI::drawOutlineButton(int x, int y, int w, int h, int r, int thickness) {
-    for (int i = 0; i < thickness; i++) {
-        _canvas.drawRoundRect(x + i, y + i, w - 2 * i, h - 2 * i, r - i, true);
-    }
-}
-
-void FlashcardUI::drawSpeakerIcon(int x, int y) {
-    // 16x16 线条小喇叭: 机身 + 喇叭口 + 两道声波
-    _canvas.fillRect(x + 1, y + 5, 4, 6, true);
-    for (int i = 0; i < 5; i++) {
-        _canvas.drawFastVLine(x + 5 + i, y + 5 - i, 6 + 2 * i, true);
-    }
-    _canvas.drawFastVLine(x + 11, y + 6, 4, true);
-    _canvas.drawPixel(x + 10, y + 5, true);
-    _canvas.drawPixel(x + 10, y + 10, true);
-    _canvas.drawFastVLine(x + 14, y + 4, 8, true);
-    _canvas.drawPixel(x + 13, y + 3, true);
-    _canvas.drawPixel(x + 13, y + 12, true);
-}
-
-void FlashcardUI::drawMiniBoxProgress(int x, int y, int active_box) {
-    // 精致微缩 6 段进度条 (每个长 10, 高 7, 间距 3, 总宽 75px); 已掌握时全满
-    const int seg_w = 10;
-    const int seg_h = 7;
-    const int spacing = 3;
-    for (int i = 1; i <= LEITNER_BOX_COUNT; i++) {
-        int sx = x + (i - 1) * (seg_w + spacing);
-        if (i <= active_box) {
-            _canvas.fillRoundRect(sx, y, seg_w, seg_h, 2, true); // 实心黑条
-        } else {
-            _canvas.drawRoundRect(sx, y, seg_w, seg_h, 2, true); // 线框白条
-        }
-    }
-}
-
-void FlashcardUI::setDeckLabel(const char* label) {
-    strncpy(_deck_label, label ? label : "", sizeof(_deck_label) - 1);
-    _deck_label[sizeof(_deck_label) - 1] = '\0';
-}
-
-void FlashcardUI::drawHeader(const char* deck_id, int box, int card_idx, int total_cards) {
-    // 1. 词库名称 (左侧圆角胶囊徽章, 没有标签时不画)
-    if (deck_id && *deck_id) {
-        char deck_buf[32];
-        snprintf(deck_buf, sizeof(deck_buf), " %s ", deck_id);
-        int deck_w = _canvas.measureStringWidth(deck_buf, Font16);
-        _canvas.drawRoundRect(16, 12, deck_w + 10, 22, 11, true);
-        _canvas.drawString(21, 15, deck_buf, Font16, true);
-    }
-
-    // 2. 居中: 卡片计数与微型 5 盒进阶分段条
-    char count_buf[32];
-    snprintf(count_buf, sizeof(count_buf), "%d / %d", card_idx + 1, total_cards);
-    int count_w = _canvas.measureStringWidth(count_buf, Font16);
-    int center_total_w = count_w + 14 + 76; // 计数 + 间距 + 5盒进度条(76px)
-    int center_start_x = (UI_WIDTH - center_total_w) / 2;
-    _canvas.drawString(center_start_x, 15, count_buf, Font16, true);
-    drawMiniBoxProgress(center_start_x + count_w + 14, 19, box);
-
-    // 3. 右侧: 电池电量与电池图标 (电量未知时显示 "--%" 与空电池)
-    int bat = _battery_percent > 100 ? 100 : _battery_percent;
-    char bat_buf[16];
-    if (bat < 0) {
-        snprintf(bat_buf, sizeof(bat_buf), "--%%");
-        bat = 0;
-    } else {
-        snprintf(bat_buf, sizeof(bat_buf), "%d%%", bat);
-    }
-    int bat_w = _canvas.measureStringWidth(bat_buf, Font16);
-    int bat_icon_x = UI_WIDTH - 16 - 24;
-    int bat_text_x = bat_icon_x - 6 - bat_w;
-    _canvas.drawString(bat_text_x, 15, bat_buf, Font16, true);
-    drawBattery(bat_icon_x, 17, bat, _charging);
-
-    // 4. 状态栏底部分割线
-    _canvas.drawFastHLine(16, 42, UI_WIDTH - 32, true);
-}
-
-// 字体是否收录了 text 的每个字 (Font32/Font64 只收部分字符, 缺字会画成 '?')
+// 字体是否收录了 text 的每个字 (Lora 系列只有拉丁字母, 缺字会画成 '?')
 static bool fontCovers(const char* text, const FontDef& font) {
     const char* p = text;
     while (*p) {
@@ -129,325 +18,490 @@ static bool fontCovers(const char* text, const FontDef& font) {
     return true;
 }
 
-// 正面主文字: 英文单词优先 Font64 (拉丁字母, 无汉字); 否则 Font48 居中, 放不下时降为 Font24, 仍放不下则折行
-void FlashcardUI::drawHeadline(const char* text, int y, bool large) {
-    const int max_w = UI_WIDTH - 68;
-    if (large && fontCovers(text, Font64) && _canvas.measureStringWidth(text, Font64) <= max_w) {
-        _canvas.drawStringCentered(y - 8, text, Font64, true);  // 上移 8px, 字面视觉中心与 Font48 对齐
-    } else if (_canvas.measureStringWidth(text, Font48) <= max_w) {
-        _canvas.drawStringCentered(y, text, Font48, true);
-    } else if (_canvas.measureStringWidth(text, Font24) <= max_w) {
-        _canvas.drawStringCentered(y + 12, text, Font24, true);
-    } else {
-        _canvas.drawStringWrapped(34, y, max_w, 4, text, Font24, true, y + 70);
+// ---------------------------------------------------------------------------
+// 小部件
+// ---------------------------------------------------------------------------
+
+void FlashcardUI::setDeckLabel(const char* label) {
+    strncpy(_deck_label, label ? label : "", sizeof(_deck_label) - 1);
+    _deck_label[sizeof(_deck_label) - 1] = '\0';
+}
+
+void FlashcardUI::drawSpeakerIcon(int x, int y) {
+    // 16x16 小喇叭: 机身 + 喇叭口 + 两道声波
+    _canvas.fillRect(x + 1, y + 5, 4, 6, true);
+    for (int i = 0; i < 5; i++) _canvas.drawFastVLine(x + 5 + i, y + 5 - i, 6 + 2 * i, true);
+    _canvas.drawFastVLine(x + 11, y + 6, 4, true);
+    _canvas.drawPixel(x + 10, y + 5, true);
+    _canvas.drawPixel(x + 10, y + 10, true);
+    _canvas.drawFastVLine(x + 14, y + 4, 8, true);
+    _canvas.drawPixel(x + 13, y + 3, true);
+    _canvas.drawPixel(x + 13, y + 12, true);
+}
+
+// 四角星 (装饰用)
+void FlashcardUI::drawStar(int cx, int cy, int r) {
+    int xs[8], ys[8];
+    for (int k = 0; k < 8; k++) {
+        float a = (float)M_PI / 4 * k - (float)M_PI / 2;
+        float rr = (k % 2 == 0) ? r : r * 0.28f;
+        xs[k] = cx + (int)lroundf(rr * cosf(a));
+        ys[k] = cy + (int)lroundf(rr * sinf(a));
     }
+    _canvas.fillPolygon(xs, ys, 8, true);
+}
+
+// 标题下的一小段横线
+void FlashcardUI::drawShortRule(int x, int y) { _canvas.drawFastHLine(x, y, 84, true); }
+
+// 虚线: 3px 实 3px 空
+void FlashcardUI::drawDashedLine(int x, int y, int w) {
+    for (int i = 0; i < w; i += 6) _canvas.drawFastHLine(x + i, y, (i + 3 <= w) ? 3 : w - i, true);
+}
+
+void FlashcardUI::drawKeyBar(const char* left, const char* mid, const char* right) {
+    _canvas.drawFastHLine(MARGIN, KEYBAR_LINE_Y, UI_WIDTH - 2 * MARGIN, true);
+    if (_clock_warning) {
+        _canvas.drawStringCentered(KEYBAR_LINE_Y - 26, "时钟未校准 · 请在设置里设时间", Font16, true);
+    }
+    if (left && *left) {
+        int x = MARGIN;
+        if (left[0] == '@') {  // 发音键: 先画小喇叭
+            drawSpeakerIcon(x, KEYBAR_TEXT_Y + 2);
+            x += 22;
+            left++;
+        }
+        _canvas.drawString(x, KEYBAR_TEXT_Y, left, Font20, true);
+    }
+    if (mid && *mid) _canvas.drawStringCentered(KEYBAR_TEXT_Y, mid, Font20, true);
+    if (right && *right) {
+        int w = _canvas.measureStringWidth(right, Font20);
+        _canvas.drawString(UI_WIDTH - MARGIN - w, KEYBAR_TEXT_Y, right, Font20, true);
+    }
+}
+
+// 背单词页顶部: 左边词库名 + 这个词在第几盒 (6 个小圆点), 右边 "5 / 20"
+void FlashcardUI::drawCardHeader(int box, int card_idx, int total_cards) {
+    _canvas.drawString(MARGIN, 22, _deck_label, Font16, true);
+    char cnt[24];
+    snprintf(cnt, sizeof(cnt), "%d / %d", card_idx + 1, total_cards);
+    int w = _canvas.measureStringWidth(cnt, Lora18);
+    _canvas.drawString(UI_WIDTH - MARGIN - w, 20, cnt, Lora18, true);
+    int filled = box >= LEITNER_MASTERED ? LEITNER_BOX_COUNT : box;
+    for (int i = 0; i < LEITNER_BOX_COUNT; i++) {
+        int cx = MARGIN + 3 + i * 11;
+        if (i < filled) _canvas.fillRoundRect(cx - 3, 50, 7, 7, 3, true);
+        else _canvas.drawRoundRect(cx - 3, 50, 7, 7, 3, true);
+    }
+}
+
+void FlashcardUI::drawBrandFooter() {
+    _canvas.drawString(MARGIN, 742, "汇记于欣", Font16, true);
+    int w = _canvas.measureStringWidth("Huixin Cards", Lora18i);
+    _canvas.drawString(UI_WIDTH - MARGIN - w, 740, "Huixin Cards", Lora18i, true);
+}
+
+// 单词标题: 由大到小选第一个放得下的字体, 都放不下就用 Lora34 折行
+void FlashcardUI::drawWordHeadline(const char* word, int x, int y, int max_w, int* out_y) {
+    static const FontDef* const fonts[] = {&Lora80, &Lora56, &Lora34};
+    for (const FontDef* f : fonts) {
+        if (fontCovers(word, *f) && _canvas.measureStringWidth(word, *f) <= max_w) {
+            _canvas.drawString(x, y, word, *f, true);
+            if (out_y) *out_y = y + f->height + f->height / 4;
+            return;
+        }
+    }
+    const FontDef& f = fontCovers(word, Lora34) ? Lora34 : SerifZh32;
+    int end = _canvas.drawStringWrapped(x, y, max_w, 8, word, f, true, y + 3 * (f.height + 8));
+    if (out_y) *out_y = end + 6;
+}
+
+// 中文释义: "n. 两难的处境" 或词典里的 "vi. 去, 走；vt. 对付；n. 尝试"
+// 只有一个意思时用大字 (allow_big), 多个时每个词性一行, 最多三行
+void FlashcardUI::drawSenses(const char* zh, int x, int y, int max_y, bool allow_big, int* out_y) {
+    char pos[3][8], body[3][96];
+    int n = 0;
+    const char* p = zh ? zh : "";
+    while (*p && n < 3) {
+        // 一段到 '；' 或 ';' 为止
+        const char* end = strstr(p, "；");
+        const char* semi = strchr(p, ';');
+        size_t len, skip;
+        if (end && (!semi || end < semi)) { len = end - p; skip = 3; }
+        else if (semi) { len = semi - p; skip = 1; }
+        else { len = strlen(p); skip = 0; }
+        char seg[128];
+        if (len >= sizeof(seg)) len = sizeof(seg) - 1;
+        memcpy(seg, p, len);
+        seg[len] = '\0';
+        p += len + skip;
+        char* s = seg;
+        while (*s == ' ') s++;
+        if (!*s) continue;
+        // 词性: 开头 1~5 个小写字母 + '.'
+        pos[n][0] = '\0';
+        int k = 0;
+        while (k < 5 && s[k] >= 'a' && s[k] <= 'z') k++;
+        if (k > 0 && s[k] == '.') {
+            memcpy(pos[n], s, k + 1);
+            pos[n][k + 1] = '\0';
+            s += k + 1;
+            while (*s == ' ') s++;
+        }
+        // "去, 走, 达到" 的英文逗号换成中文逗号, 看着顺
+        char* o = body[n];
+        size_t room = sizeof(body[n]) - 1;
+        for (const char* q = s; *q && room > 3;) {
+            if (*q == ',') {
+                memcpy(o, "，", 3);
+                o += 3;
+                room -= 3;
+                q++;
+                while (*q == ' ') q++;
+            } else {
+                *o++ = *q++;
+                room--;
+            }
+        }
+        *o = '\0';
+        n++;
+    }
+    bool any_pos = false;
+    for (int i = 0; i < n; i++) any_pos |= pos[i][0] != '\0';
+    const int text_x = any_pos ? x + 48 : x;
+    const int max_w = UI_WIDTH - MARGIN - text_x;
+
+    if (n == 1 && allow_big && _canvas.measureStringWidth(body[0], SerifZh32) <= max_w) {
+        if (pos[0][0]) _canvas.drawString(x, y + 12, pos[0], Lora18i, true);
+        _canvas.drawString(text_x, y, body[0], SerifZh32, true);
+        *out_y = y + 50;
+        return;
+    }
+    for (int i = 0; i < n && y + SerifZh24.height <= max_y; i++) {
+        if (pos[i][0]) _canvas.drawString(x, y + 4, pos[i], Lora18i, true);
+        y = _canvas.drawStringWrapped(text_x, y, max_w, 6, body[i], SerifZh24, true, max_y) + 10;
+    }
+    *out_y = y;
+}
+
+// ---------------------------------------------------------------------------
+// 背单词
+// ---------------------------------------------------------------------------
+
+// 中→英 时正面只显示中文: 去掉词性
+static const char* strip_pos(const char* zh, char* buf, size_t cap) {
+    const char* s = zh;
+    int k = 0;
+    while (k < 5 && s[k] >= 'a' && s[k] <= 'z') k++;
+    if (k > 0 && s[k] == '.') {
+        s += k + 1;
+        while (*s == ' ') s++;
+    }
+    snprintf(buf, cap, "%s", s);
+    char* semi = strstr(buf, "；");
+    if (semi) *semi = '\0';
+    return buf;
 }
 
 void FlashcardUI::renderFront(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards) {
-    _canvas.clear(true); // 纯白底色
+    _canvas.clear(true);
+    drawCardHeader(prog.box, card_idx, total_cards);
 
-    // 1. 顶部极简状态栏
-    drawHeader(_deck_label, prog.box, card_idx, total_cards);
-
-    // 2. 拟物实体卡片外框 (y = 54 .. 704, 高度 650px)
-    _canvas.drawRoundRect(16, 54, UI_WIDTH - 32, 650, 16, true);
-    _canvas.drawRoundRect(17, 55, UI_WIDTH - 34, 648, 15, true); // 双线外框增加厚度卡片质感
-
-    // 3. 卡片内信息头部 (y = 70 .. 102)
-    // 左侧: 考点/分类标签
-    if (card.cat[0] != '\0') {
-        char tag_buf[32];
-        snprintf(tag_buf, sizeof(tag_buf), " # %s ", card.cat);
-        int tag_w = _canvas.measureStringWidth(tag_buf, Font16);
-        _canvas.drawRoundRect(34, 70, tag_w + 10, 24, 12, true);
-        _canvas.drawString(39, 74, tag_buf, Font16, true);
-    }
-    // 右侧: 当前盒子等级
-    char box_tag[32];
-    if (prog.box >= LEITNER_MASTERED) snprintf(box_tag, sizeof(box_tag), "★ 已掌握");
-    else snprintf(box_tag, sizeof(box_tag), "★ Leitner 盒 %d", prog.box);
-    int btag_w = _canvas.measureStringWidth(box_tag, Font16);
-    _canvas.drawString(UI_WIDTH - 34 - btag_w, 74, box_tag, Font16, true);
-
-    // 卡片内浅点虚线
-    _canvas.drawDottedHLine(34, 106, UI_WIDTH - 68, 5, true);
-
-    // 4~5. 黄金比例居中: 英→中 显示英文单词 + 音标; 中→英 显示中文释义 + 拼写提示
+    int y;
     if (_dir == DIR_ZH_TO_EN) {
-        drawHeadline(card.zh, 230);
-        _canvas.drawStringCentered(303, "听发音 · 回想英文拼写", Font20, true);
+        char zh[96];
+        strip_pos(card.zh, zh, sizeof(zh));
+        const FontDef& f = _canvas.measureStringWidth(zh, Font48) <= UI_WIDTH - 2 * MARGIN ? Font48 : SerifZh32;
+        y = _canvas.drawStringWrapped(MARGIN, 260, UI_WIDTH - 2 * MARGIN, 10, zh, f, true, 420) + 16;
+        drawShortRule(MARGIN + 4, y);
+        _canvas.drawString(MARGIN + 2, y + 22, "想想英文怎么拼", Font24, true);
+        _canvas.drawString(MARGIN + 2, y + 58, "听不出来就按发音键", Font20, true);
     } else {
-        drawHeadline(card.en, 230, true);
-        // 音标随单词同比例放大 (24→32); 缺字或放不下时退回 Font24.
-        // y=306 紧贴单词成一组, 刚好让开 Font64 的下伸部分
-        if (card.ipa[0] != '\0') {
-            const FontDef& ipa_font =
-                fontCovers(card.ipa, Font32) && _canvas.measureStringWidth(card.ipa, Font32) <= UI_WIDTH - 68
+        drawWordHeadline(card.en, MARGIN, 250, UI_WIDTH - 2 * MARGIN, &y);
+        if (card.ipa[0]) {
+            const FontDef& pf =
+                fontCovers(card.ipa, Font32) && _canvas.measureStringWidth(card.ipa, Font32) <= UI_WIDTH - 2 * MARGIN
                     ? Font32 : Font24;
-            _canvas.drawStringCentered(306, card.ipa, ipa_font, true);
+            _canvas.drawString(MARGIN + 4, y, card.ipa, pf, true);
+            y += pf.height + 22;
         }
+        drawShortRule(MARGIN + 4, y);
     }
-
-    // 6. 音频发音提示微胶囊 (y = 384, 与单词+音标组拉开 40px 以上)
-    _canvas.drawRoundRect((UI_WIDTH - 172) / 2, 384, 172, 34, 17, true);
-    const char* speak_label = "BOOT 发音";
-    int speak_w = 16 + 6 + _canvas.measureStringWidth(speak_label, Font20);
-    int speak_x = (UI_WIDTH - speak_w) / 2;
-    drawSpeakerIcon(speak_x, 393);
-    _canvas.drawString(speak_x + 22, 391, speak_label, Font20, true);
-
-    // 7. 卡片下部装饰分割线 (y = 480)
-    _canvas.drawDottedHLine(60, 480, UI_WIDTH - 120, 6, true);
-
-    // 8. 翻面交互引导 (2px 线框胶囊按键, y = 550)
-    drawOutlineButton(80, 550, UI_WIDTH - 160, 56, 28, 2);
-    int prompt_w = _canvas.measureStringWidth("● 按中键 · 看释义", Font24);
-    _canvas.drawString((UI_WIDTH - prompt_w) / 2, 566, "● 按中键 · 看释义", Font24, true);
-
-    // 9. 底部全局操作导引 (卡片外部, y = 724 .. 776)
-    _canvas.drawStringCentered(726, "▲ 看答案        ▼ 记住了", Font20, true);
-    drawFooter(FOOTER_Y, "长按中键 查单词 · 长按 BOOT 设置");
+    if (prog.box >= LEITNER_MASTERED) {
+        const char* t = "★ 已掌握";
+        int w = _canvas.measureStringWidth(t, Font16);
+        _canvas.fillRoundRect(MARGIN, y + 22, w + 24, 28, 14, true);
+        _canvas.drawString(MARGIN + 12, y + 28, t, Font16, false);
+    }
+    drawKeyBar("@发音", "● 看答案", "▼ 记住了");
 }
 
 void FlashcardUI::renderBack(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards) {
-    _canvas.clear(true); // 纯白底色
+    _canvas.clear(true);
+    drawCardHeader(prog.box, card_idx, total_cards);
 
-    // 1. 顶部极简状态栏
-    drawHeader(_deck_label, prog.box, card_idx, total_cards);
-
-    // 2. 拟物实体卡片外框 (y = 54 .. 610, 高度 556px)
-    _canvas.drawRoundRect(16, 54, UI_WIDTH - 32, 556, 16, true);
-    _canvas.drawRoundRect(17, 55, UI_WIDTH - 34, 554, 15, true);
-
-    // 3. 卡片内词汇头部 (英文 + 音标 + 分类胶囊)
-    int en_right = UI_WIDTH - 34;  // 英文可用的右边界 (避让分类胶囊)
-    if (card.cat[0] != '\0') {
-        char tag_buf[32];
-        snprintf(tag_buf, sizeof(tag_buf), " # %s ", card.cat);
-        int tag_w = _canvas.measureStringWidth(tag_buf, Font16);
-        int tag_x = UI_WIDTH - 34 - tag_w - 10;
-        _canvas.drawRoundRect(tag_x, 78, tag_w + 10, 24, 12, true);
-        _canvas.drawString(tag_x + 5, 82, tag_buf, Font16, true);
-        en_right = tag_x - 8;
-    }
-    if (_canvas.measureStringWidth(card.en, Font48) <= en_right - 34) {
-        _canvas.drawString(34, 68, card.en, Font48, true);
+    int y;
+    const int max_w = UI_WIDTH - 2 * MARGIN;
+    if (fontCovers(card.en, Lora56) && _canvas.measureStringWidth(card.en, Lora56) <= max_w) {
+        _canvas.drawString(MARGIN, 76, card.en, Lora56, true);
+        y = 76 + 74;
     } else {
-        _canvas.drawStringWrapped(34, 80, en_right - 34, 2, card.en, Font24, true, 120);
+        const FontDef& f = fontCovers(card.en, Lora34) ? Lora34 : SerifZh24;
+        y = _canvas.drawStringWrapped(MARGIN, 84, max_w, 4, card.en, f, true, 84 + 2 * (f.height + 4)) + 8;
     }
-    _canvas.drawString(34, 122, card.ipa, Font24, true);
-
-    // 分割线
-    _canvas.drawFastHLine(34, 154, UI_WIDTH - 68, true);
-
-    // 4~6 区块文字的底线: 卡片框 (y=54+556) 内侧留白
-    const int content_bottom = 600;
-    // 区块标题 (Font20 + 4px) + 至少一行正文才绘制
-    const int title_h = 24;
-    auto sectionFits = [&](int y) { return y + title_h + Font24.height <= content_bottom; };
-
-    // 4. 中文释义区块 (自适应高度)
-    _canvas.drawString(34, 166, "◆ 中文释义", Font20, true);
-    int y_after_zh = _canvas.drawStringWrapped(38, 166 + title_h, UI_WIDTH - 76, 6, card.zh, Font24, true,
-                                               content_bottom);
-
-    // 5. 英文原版释义区块 (自适应动态避让)
-    int y_def = (y_after_zh > 224) ? (y_after_zh + 14) : 234;
-    int y_after_def = y_def;
-    if (sectionFits(y_def)) {
-        _canvas.drawString(34, y_def, "◆ 英文释义", Font20, true);
-        y_after_def = _canvas.drawStringWrapped(38, y_def + title_h, UI_WIDTH - 76, 4, card.def_en, Font24,
-                                                true, content_bottom);
+    if (card.ipa[0]) {
+        _canvas.drawString(MARGIN + 2, y, card.ipa, Font24, true);
+        y += 40;
     }
+    y += 8;
+    drawSenses(card.zh, MARGIN, y, 400, true, &y);
+    y += 6;
+    drawDashedLine(MARGIN, y, max_w);
+    y += 18;
+    if (card.def_en[0] && y + 60 < CONTENT_BOTTOM) {
+        _canvas.drawString(MARGIN, y, "MEANING", Lora14, true);
+        y = _canvas.drawStringWrapped(MARGIN, y + 22, max_w, 8, card.def_en, Lora22, true, CONTENT_BOTTOM - 60) + 22;
+    }
+    if (card.ex[0] && y + 60 < CONTENT_BOTTOM) {
+        _canvas.drawString(MARGIN, y, "EXAMPLE", Lora14, true);
+        _canvas.drawStringWrapped(MARGIN, y + 22, max_w, 8, card.ex, Lora22i, true, CONTENT_BOTTOM);
+    }
+    drawKeyBar("▲ 没记住", "● 正面", "▼ 记住了");
+}
 
-    // 6. 典型例句区块 (精致引用条 | )
-    int y_ex = (y_after_def > 340) ? (y_after_def + 14) : 350;
-    if (sectionFits(y_ex)) {
-        _canvas.drawString(34, y_ex, "◆ 典型例句", Font20, true);
-        int ex_start_y = y_ex + title_h;
-        int ex_end_y = _canvas.drawStringWrapped(48, ex_start_y, UI_WIDTH - 86, 4, card.ex, Font24, true,
-                                                 content_bottom);
-        // 左侧加粗引用竖条 (3px)
-        if (ex_end_y > ex_start_y) {
-            _canvas.fillRect(36, ex_start_y + 2, 3, ex_end_y - ex_start_y - 2, true);
+// 一句话在纸条里居中: 按宽度折成最多 3 行, 优先在 "，" 后断开
+static int quoteLines(Canvas480x800& cv, const char* q, int max_w, char lines[3][96]) {
+    int n = 0;
+    const char* p = q;
+    while (*p && n < 3) {
+        // 找能放下的最长前缀; 能在 "，" "。" 后断开就在那里断
+        const char* s = p;
+        const char* last_fit = p;
+        const char* last_break = nullptr;
+        char buf[96];
+        while (*s) {
+            const char* nx = s;
+            Canvas480x800::nextUtf8Char(nx);
+            size_t len = nx - p;
+            if (len >= sizeof(buf)) break;
+            memcpy(buf, p, len);
+            buf[len] = '\0';
+            if (cv.measureStringWidth(buf, SerifZh24) > max_w) break;
+            last_fit = nx;
+            if (!strncmp(s, "，", 3) || !strncmp(s, "。", 3) || !strncmp(s, "！", 3) || !strncmp(s, "？", 3))
+                last_break = nx;
+            s = nx;
         }
+        const char* cut = (*last_fit == '\0' || !last_break) ? last_fit : last_break;
+        if (cut == p) break;
+        size_t len = cut - p;
+        if (len >= 96) len = 95;
+        memcpy(lines[n], p, len);
+        lines[n][len] = '\0';
+        n++;
+        p = cut;
     }
-
-    // 7. 底部 Leitner 评定操作条 (两个醒目大按键, y = 626 .. 744)
-    // 按钮 1: 上拨 没记住 (双线圆角卡片)
-    _canvas.drawRoundRect(20, 626, UI_WIDTH - 40, 52, 14, true);
-    _canvas.drawRoundRect(21, 627, UI_WIDTH - 42, 50, 13, true);
-    int t1_w = _canvas.measureStringWidth("▲ 上拨 · 没记住  (重置盒1)", Font24);
-    _canvas.drawString((UI_WIDTH - t1_w) / 2, 640, "▲ 上拨 · 没记住  (重置盒1)", Font24, true);
-
-    // 按钮 2: 下拨 记住了 (3px 粗线框, 比 "没记住" 更醒目)
-    drawOutlineButton(20, 690, UI_WIDTH - 40, 54, 14, 3);
-    int t2_w = _canvas.measureStringWidth("▼ 下拨 · 记住了  (+1盒晋级)", Font24);
-    _canvas.drawString((UI_WIDTH - t2_w) / 2, 705, "▼ 下拨 · 记住了  (+1盒晋级)", Font24, true);
-
-    // 底部提示: 与正面同一位置, 翻面时不跳
-    drawFooter(FOOTER_Y, "长按中键 查单词 · 长按 BOOT 设置");
+    return n;
 }
 
-void FlashcardUI::drawFooter(int y, const char* normal) {
-    _canvas.drawStringCentered(y, _clock_warning ? "时钟未校准 · 请在设置里设时间" : normal, Font20, true);
-}
-
-void FlashcardUI::renderDone(int total_cards, const int box_counts[8], int tomorrow_due, int tomorrow_new) {
+void FlashcardUI::renderDone(const int box_counts[8], const DonePageInfo& info) {
     _canvas.clear(true);
+    char buf[96];
 
-    // 拟物卡片外框
-    _canvas.drawRoundRect(16, 30, UI_WIDTH - 32, UI_HEIGHT - 60, 18, true);
-    _canvas.drawRoundRect(17, 31, UI_WIDTH - 34, UI_HEIGHT - 62, 17, true);
+    if (info.nothing_today) {
+        _canvas.drawString(MARGIN, 170, "今天没有", SerifZh32, true);
+        _canvas.drawString(MARGIN, 212, "要背的词", Font48, true);
+        drawShortRule(MARGIN + 4, 290);
+        snprintf(buf, sizeof(buf), "明天有 %d 个复习", info.tomorrow_due);
+        _canvas.drawString(MARGIN + 2, 312, buf, Font24, true);
+        _canvas.drawString(MARGIN + 2, 350, "想多练可以按中键，全部再过一遍", Font20, true);
+        _canvas.drawString(MARGIN + 2, 384, "或者去查几个新词？", Font20, true);
+    } else {
+        _canvas.drawString(MARGIN, 40, info.title ? info.title : "搞定！", Font48, true);
+        snprintf(buf, sizeof(buf), "今天 %d 个词全部背完 · 明天 %d 个复习", info.today_count, info.tomorrow_due);
+        _canvas.drawString(MARGIN + 2, 120, buf, Font20, true);
 
-    _canvas.drawStringCentered(75, "今日复习完成", Font48, true);
-    
-    char sub_buf[64];
-    snprintf(sub_buf, sizeof(sub_buf), "明天到期 %d 张 · 新词 %d 个", tomorrow_due, tomorrow_new);
-    _canvas.drawStringCentered(145, sub_buf, Font24, true);
-
-    _canvas.drawFastHLine(50, 190, UI_WIDTH - 100, true);
-
-    _canvas.drawStringCentered(213, "◆ Leitner 6 盒进阶分布 ◆", Font20, true);
-
-    // 绘制 未学 + 6 盒 + 已掌握 统计柱状条 (行距 36)
-    int cur_y = 245;
-    for (int i = 0; i <= LEITNER_MASTERED; i++) {
-        char label[16];
-        if (i == 0) snprintf(label, sizeof(label), "未学");
-        else if (i == LEITNER_MASTERED) snprintf(label, sizeof(label), "已掌握");
-        else snprintf(label, sizeof(label), "盒 %d", i);
-        _canvas.drawString(50, cur_y, label, Font24, true);
-
-        // 统计条背景框 (长 200, 高 18)
-        int bar_x = 130;
-        int bar_y = cur_y + 4;
-        int bar_w = 180;
-        int bar_h = 16;
-        _canvas.drawRoundRect(bar_x, bar_y, bar_w, bar_h, 4, true);
-
-        int count = box_counts[i];
-        if (count > 0 && total_cards > 0) {
-            int fill_w = (count * bar_w) / total_cards;
-            if (fill_w < 6) fill_w = 6;
-            if (fill_w > bar_w) fill_w = bar_w;
-            _canvas.fillRoundRect(bar_x, bar_y, fill_w, bar_h, 4, true);
+        // 抽一句: 像幸运饼干里的小纸条
+        if (info.quote && *info.quote) {
+            char lines[3][96];
+            int n = quoteLines(_canvas, info.quote, UI_WIDTH - 2 * MARGIN - 40, lines);
+            int h = 30 + n * 32;
+            int top = 162;
+            _canvas.drawRect(MARGIN, top, UI_WIDTH - 2 * MARGIN, h, true);
+            for (int x = MARGIN + 8; x < UI_WIDTH - MARGIN - 8; x += 10) {
+                _canvas.drawFastHLine(x, top + 5, 4, true);
+                _canvas.drawFastHLine(x, top + h - 6, 4, true);
+            }
+            for (int i = 0; i < n; i++) _canvas.drawStringCentered(top + 15 + i * 32, lines[i], SerifZh24, true);
         }
 
-        // 数量与掌握标记
-        char count_str[32];
-        if (i == LEITNER_MASTERED && count > 0) {
-            snprintf(count_str, sizeof(count_str), "%d 张 ★", count);
-        } else {
-            snprintf(count_str, sizeof(count_str), "%d 张", count);
+        // 升级圆点: 未学 → 盒 1..6 → 已掌握, 一级一级往上走
+        static const char* const labels[8] = {"未学", "1", "2", "3", "4", "5", "6", "掌握"};
+        int px[8], py[8];
+        for (int i = 0; i < 8; i++) {
+            px[i] = 62 + i * 51;
+            py[i] = 340 + (7 - i) * 22;
         }
-        _canvas.drawString(bar_x + bar_w + 12, cur_y, count_str, Font24, true);
-
-        cur_y += 36;
+        for (int i = 0; i < 7; i++) {  // 虚线连起来
+            for (int t = 0; t < 100; t += 8) {
+                int x0 = px[i] + (px[i + 1] - px[i]) * t / 100, y0 = py[i] + (py[i + 1] - py[i]) * t / 100;
+                int x1 = px[i] + (px[i + 1] - px[i]) * (t + 4) / 100, y1 = py[i] + (py[i + 1] - py[i]) * (t + 4) / 100;
+                _canvas.drawLine(x0, y0, x1, y1, true);
+            }
+        }
+        for (int i = 0; i < 8; i++) {
+            int r = i == 7 ? 18 : 16;
+            if (i == 7) {
+                _canvas.fillRoundRect(px[i] - r, py[i] - r, 2 * r + 1, 2 * r + 1, r, true);
+            } else {
+                _canvas.fillRoundRect(px[i] - r, py[i] - r, 2 * r + 1, 2 * r + 1, r, false);
+                _canvas.drawRoundRect(px[i] - r, py[i] - r, 2 * r + 1, 2 * r + 1, r, true);
+                _canvas.drawRoundRect(px[i] - r + 1, py[i] - r + 1, 2 * r - 1, 2 * r - 1, r - 1, true);
+            }
+            snprintf(buf, sizeof(buf), "%d", box_counts[i]);
+            int w = _canvas.measureStringWidth(buf, Lora18);
+            _canvas.drawString(px[i] - w / 2, py[i] - 11, buf, Lora18, i != 7);
+            w = _canvas.measureStringWidth(labels[i], Font16);
+            _canvas.drawString(px[i] - w / 2, py[i] + r + 3, labels[i], Font16, true);
+        }
+        drawStar(px[7], py[7] - 38, 11);
     }
 
-    _canvas.drawDottedHLine(50, 560, UI_WIDTH - 100, 6, true);
-
-    // 重新复习按键
-    drawOutlineButton(60, 600, UI_WIDTH - 120, 58, 29, 2);
-    int rst_w = _canvas.measureStringWidth("● 按中键 · 再过一遍全部词", Font24);
-    _canvas.drawString((UI_WIDTH - rst_w) / 2, 617, "● 按中键 · 再过一遍全部词", Font24, true);
-
-    drawFooter(710, "长按中键 查单词 · 长按 BOOT 设置");
-}
-
-void FlashcardUI::drawVolumeBar(int x, int y, int volume) {
-    // 10 格音量条 (每格 16x18, 间距 4), 格子小, 实心填充不会造成明显残影
-    int filled = (volume + 5) / 10;
-    for (int i = 0; i < 10; i++) {
-        int sx = x + i * 20;
-        if (i < filled) {
-            _canvas.fillRect(sx, y, 16, 18, true);
-        } else {
-            _canvas.drawRect(sx, y, 16, 18, true);
+    // 本周打卡
+    if (info.today_wd >= 0) {
+        _canvas.drawFastHLine(MARGIN, 566, UI_WIDTH - 2 * MARGIN, true);
+        snprintf(buf, sizeof(buf), "这周背了 %d 天", info.week_days);
+        _canvas.drawString(MARGIN, 578, buf, SerifZh24, true);
+        if (info.streak_note && *info.streak_note) {
+            int w = _canvas.measureStringWidth(info.streak_note, Font16);
+            _canvas.drawString(UI_WIDTH - MARGIN - w, 584, info.streak_note, Font16, true);
+        }
+        static const char* const wd[7] = {"一", "二", "三", "四", "五", "六", "日"};
+        for (int i = 0; i < 7; i++) {
+            int cx = 50 + i * 63, cy = 634;
+            if (info.week_mask & (1 << i)) _canvas.fillRoundRect(cx - 12, cy - 12, 25, 25, 12, true);
+            else {
+                _canvas.drawRoundRect(cx - 12, cy - 12, 25, 25, 12, true);
+                _canvas.drawRoundRect(cx - 11, cy - 11, 23, 23, 11, true);
+            }
+            if (i == info.today_wd) _canvas.drawRoundRect(cx - 18, cy - 18, 37, 37, 18, true);
+            int w = _canvas.measureStringWidth(wd[i], Font16);
+            _canvas.drawString(cx - w / 2, cy + 20, wd[i], Font16, true);
         }
     }
+    _canvas.drawFastHLine(MARGIN, 690, UI_WIDTH - 2 * MARGIN, true);
+    _canvas.drawString(MARGIN, 702, "长按中键 查单词  ·  长按发音键 设置", Font20, true);
+    _canvas.drawStringCentered(744, "● 再过一遍", Font20, true);
 }
 
-void FlashcardUI::renderMenu(const SettingsMenu& menu) {
+void FlashcardUI::renderMilestone(int days, const char* title, const char* line1, const char* line2,
+                                  const char* line3) {
     _canvas.clear(true);
-    const UserSettings& s = menu.settings();
-
-    _canvas.drawStringCentered(60, "设置", Font48, true);
-    _canvas.drawFastHLine(40, 130, UI_WIDTH - 80, true);
-
-    const int row_y0 = 160;
-    const int row_h = 76;
-    const int label_x = 44;
-    const int value_right = UI_WIDTH - 44;
-
-    for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-        int ry = row_y0 + i * row_h;
-        int ty = ry + (row_h - 24) / 2;  // Font24 行内垂直居中
-        if (i == menu.cursor()) {
-            // 选中行: 线框; 正在调音量 / 日期时间时加粗
-            bool editing = menu.editingVolume() || menu.editingTime();
-            drawOutlineButton(20, ry + 8, UI_WIDTH - 40, row_h - 16, 14, editing ? 4 : 2);
-        }
-
-        char value[16];
-        switch (i) {
-            case MENU_DECK: {
-                const char* deck = menu.deckLabel();
-                _canvas.drawString(label_x, ty, "词库", Font24, true);
-                _canvas.drawString(value_right - _canvas.measureStringWidth(deck, Font24), ty, deck, Font24, true);
-                break;
-            }
-            case MENU_NEW_PER_DAY: {
-                char n[16];
-                if (s.new_per_day == 0) snprintf(n, sizeof(n), "不限");
-                else snprintf(n, sizeof(n), "%d 个", s.new_per_day);
-                _canvas.drawString(label_x, ty, "每日新词", Font24, true);
-                _canvas.drawString(value_right - _canvas.measureStringWidth(n, Font24), ty, n, Font24, true);
-                break;
-            }
-            case MENU_VOLUME:
-                _canvas.drawString(label_x, ty, "音量", Font24, true);
-                drawVolumeBar(140, ty + 3, s.volume);
-                snprintf(value, sizeof(value), "%d%%", s.volume);
-                _canvas.drawString(value_right - _canvas.measureStringWidth(value, Font24), ty, value, Font24, true);
-                break;
-            case MENU_DIRECTION: {
-                const char* dir = (s.dir == DIR_EN_TO_ZH) ? "英 → 中" : "中 → 英";
-                _canvas.drawString(label_x, ty, "背卡方向", Font24, true);
-                _canvas.drawString(value_right - _canvas.measureStringWidth(dir, Font24), ty, dir, Font24, true);
-                break;
-            }
-            case MENU_AUTO_SPEAK: {
-                const char* on = s.auto_speak ? "开" : "关";
-                _canvas.drawString(label_x, ty, "切卡自动发音", Font24, true);
-                _canvas.drawString(value_right - _canvas.measureStringWidth(on, Font24), ty, on, Font24, true);
-                break;
-            }
-            case MENU_DATETIME:
-                _canvas.drawString(label_x, ty, "日期时间", Font24, true);
-                drawDateTimeValue(menu, value_right, ty);
-                break;
-            default:
-                _canvas.drawString(label_x, ty, "保存并退出", Font24, true);
-                break;
-        }
+    const int cx = UI_WIDTH / 2, cy = 250;
+    for (int k = 0; k < 18; k++) {
+        float a = 2 * (float)M_PI * k / 18;
+        drawStar(cx + (int)lroundf(150 * cosf(a)), cy + (int)lroundf(150 * sinf(a)), k % 2 ? 7 : 4);
     }
-
-    const char* hint = "▲▼ 选择 · 中键 确认 · 长按 BOOT 退出";
-    if (menu.editingVolume()) hint = "▲ 上拨 加大 · ▼ 下拨 减小 · 中键 完成";
-    else if (menu.editingTime())
-        hint = menu.timeField() == TIME_FIELD_MINUTE ? "▲▼ 调整 · 中键 保存 · 长按 BOOT 放弃"
-                                                     : "▲▼ 调整 · 中键 下一项 · 长按 BOOT 放弃";
-    _canvas.drawStringCentered(718, hint, Font20, true);
+    char num[8];
+    snprintf(num, sizeof(num), "%d", days);
+    int w = _canvas.measureStringWidth(num, Num120);
+    _canvas.drawString(cx - w / 2, cy - 96, num, Num120, true);
+    _canvas.drawStringCentered(cy + 56, "天", SerifZh32, true);
+    _canvas.drawStringCentered(440, title, Font48, true);
+    if (line1) _canvas.drawStringCentered(520, line1, Font24, true);
+    if (line2) _canvas.drawStringCentered(556, line2, Font24, true);
+    if (line3) _canvas.drawStringCentered(608, line3, SerifZh24, true);
+    drawKeyBar("", "● 继续", "");
 }
 
-// 日期时间行的值 (右对齐): "2026-11-05 16:40"; 编辑时给当前字段加框, 时钟无效且未编辑时显示「未设置」
+// ---------------------------------------------------------------------------
+// 开关机与系统页
+// ---------------------------------------------------------------------------
+
+void FlashcardUI::renderGreeting(const GreetingInfo& g) {
+    _canvas.clear(true);
+    const int ix = 64, iy = 196;
+    if (g.icon == GREET_SUN) {
+        for (int t = 0; t < 3; t++) _canvas.drawRoundRect(ix - 22 + t, iy - 22 + t, 45 - 2 * t, 45 - 2 * t, 22 - t, true);
+        for (int k = 0; k < 8; k++) {
+            float a = (float)M_PI / 4 * k;
+            for (int t = -1; t <= 1; t++) {
+                int x0 = ix + (int)lroundf(30 * cosf(a)), y0 = iy + (int)lroundf(30 * sinf(a));
+                int x1 = ix + (int)lroundf(40 * cosf(a)), y1 = iy + (int)lroundf(40 * sinf(a));
+                _canvas.drawLine(x0 + t, y0, x1 + t, y1, true);
+                _canvas.drawLine(x0, y0 + t, x1, y1 + t, true);
+            }
+        }
+    } else if (g.icon == GREET_MOON) {
+        _canvas.fillRoundRect(ix - 26, iy - 26, 53, 53, 26, true);
+        _canvas.fillRoundRect(ix - 12, iy - 32, 53, 53, 26, false);
+        drawStar(ix + 34, iy - 22, 7);
+        drawStar(ix + 20, iy + 26, 5);
+    }
+    if (g.small) _canvas.drawString(MARGIN, 262, g.small, Font24, true);
+    if (g.big) _canvas.drawString(MARGIN, 300, g.big, Font48, true);
+    drawShortRule(MARGIN + 4, 388);
+    if (g.line1) _canvas.drawString(MARGIN + 2, 410, g.line1, Font24, true);
+    if (g.line2) _canvas.drawString(MARGIN + 2, 446, g.line2, Font24, true);
+    if (g.chip && *g.chip) {
+        int w = _canvas.measureStringWidth(g.chip, Font16);
+        _canvas.fillRoundRect(MARGIN, 506, w + 28, 34, 17, true);
+        _canvas.drawString(MARGIN + 14, 514, g.chip, Font16, false);
+    }
+    drawBrandFooter();
+}
+
+void FlashcardUI::renderPowerOff(const char* en, const char* ipa, const char* example) {
+    _canvas.clear(true);
+    if (en && en[0]) {
+        int y;
+        drawWordHeadline(en, MARGIN, 220, UI_WIDTH - 2 * MARGIN, &y);
+        if (ipa && ipa[0]) {
+            const FontDef& pf =
+                fontCovers(ipa, Font32) && _canvas.measureStringWidth(ipa, Font32) <= UI_WIDTH - 2 * MARGIN ? Font32
+                                                                                                          : Font24;
+            _canvas.drawString(MARGIN + 4, y, ipa, pf, true);
+            y += pf.height + 22;
+        }
+        drawShortRule(MARGIN + 4, y);
+        if (example && example[0]) {
+            _canvas.drawString(MARGIN - 4, y + 18, "\xE2\x80\x9C", Lora56, true);  // “
+            _canvas.drawStringWrapped(MARGIN + 4, y + 62, UI_WIDTH - 2 * MARGIN - 8, 12, example, Lora22i, true, 680);
+        }
+    } else {
+        _canvas.drawString(MARGIN, 300, "晚安", Font48, true);
+        drawShortRule(MARGIN + 4, 380);
+    }
+    drawBrandFooter();
+}
+
+void FlashcardUI::renderLowBattery() {
+    _canvas.clear(true);
+    // 空电池
+    for (int t = 0; t < 3; t++) _canvas.drawRoundRect(MARGIN + t, 240 + t, 100 - 2 * t, 50 - 2 * t, 8, true);
+    _canvas.fillRect(MARGIN + 100, 256, 8, 18, true);
+    _canvas.fillRect(MARGIN + 8, 248, 12, 34, true);
+    _canvas.drawString(MARGIN, 320, "没电啦", Font48, true);
+    drawShortRule(MARGIN + 4, 400);
+    _canvas.drawString(MARGIN + 2, 422, "插上充电线再继续", Font24, true);
+    _canvas.drawString(MARGIN + 2, 458, "今天的进度都存好了", Font24, true);
+    drawBrandFooter();
+}
+
+void FlashcardUI::renderError(const char* title, const char* detail) {
+    _canvas.clear(true);
+    _canvas.drawString(MARGIN, 250, "出了点问题", Font48, true);
+    drawShortRule(MARGIN + 4, 330);
+    _canvas.drawString(MARGIN + 2, 352, title ? title : "", Font24, true);
+    int y = _canvas.drawStringWrapped(MARGIN + 2, 392, UI_WIDTH - 2 * MARGIN, 6, detail ? detail : "", Font20, true,
+                                      520);
+    _canvas.drawString(MARGIN + 2, y + 34, "把 TF 卡拿给姐姐看看，", Font20, true);
+    _canvas.drawString(MARGIN + 2, y + 66, "修好后长按电源键关机，再开机。", Font20, true);
+}
+
+// 日期时间 (编辑时): 大字 年·月·日 / 时:分, 正在改的那一项反白
 void FlashcardUI::drawDateTimeValue(const SettingsMenu& menu, int right, int y) {
-    if (!menu.timeValid() && !menu.editingTime()) {
-        _canvas.drawString(right - _canvas.measureStringWidth("未设置", Font24), y, "未设置", Font24, true);
-        return;
-    }
+    (void)right;
     const LocalDateTime& t = menu.time();
     char parts[5][8];
     snprintf(parts[0], sizeof(parts[0]), "%04d", t.year);
@@ -455,108 +509,105 @@ void FlashcardUI::drawDateTimeValue(const SettingsMenu& menu, int right, int y) 
     snprintf(parts[2], sizeof(parts[2]), "%02d", t.day);
     snprintf(parts[3], sizeof(parts[3]), "%02d", t.hour);
     snprintf(parts[4], sizeof(parts[4]), "%02d", t.minute);
-    static const char* SEPS[4] = {"-", "-", " ", ":"};
-    const int gap = 6;  // 分隔符两侧留白, 编辑框不压到相邻字符
-
-    int total = 0;
+    static const char* const SEPS[5] = {" · ", " · ", "", " : ", ""};
+    int x = MARGIN;
     for (int i = 0; i < 5; i++) {
-        total += _canvas.measureStringWidth(parts[i], Font24);
-        if (i < 4) total += _canvas.measureStringWidth(SEPS[i], Font24) + 2 * gap;
-    }
-    int x = right - total;
-    for (int i = 0; i < 5; i++) {
-        int w = _canvas.measureStringWidth(parts[i], Font24);
-        _canvas.drawString(x, y, parts[i], Font24, true);
-        if (menu.editingTime() && i == menu.timeField()) {
-            _canvas.drawRect(x - 3, y - 3, w + 6, Font24.height + 6, true);
-            _canvas.drawRect(x - 2, y - 2, w + 4, Font24.height + 4, true);
+        if (i == 3) {
+            x = MARGIN;
+            y += 80;
         }
+        int w = _canvas.measureStringWidth(parts[i], Lora56);
+        bool on = menu.editingTime() && i == menu.timeField();
+        if (on) _canvas.fillRect(x - 6, y - 4, w + 12, Lora56.height + 6, true);
+        _canvas.drawString(x, y, parts[i], Lora56, !on);
         x += w;
-        if (i < 4) x += _canvas.drawString(x + gap, y, SEPS[i], Font24, true) + 2 * gap;
+        if (SEPS[i][0]) x += _canvas.drawString(x, y, SEPS[i], Lora56, true);
     }
 }
 
-// 以 (cx, cy) 为中心旋转的圆角卡片: 白底 + 2px 边框 (圆角每角用 4 点近似)
-void FlashcardUI::drawTiltedCard(int cx, int cy, int w, int h, float degrees) {
-    const float rad = degrees * (float)M_PI / 180.0f;
-    const float c = cosf(rad), s = sinf(rad);
-    const float r = 14.0f;
-    // 四个圆角的圆心 (相对卡片中心) 与各自起始角
-    const float hx = w / 2.0f - r, hy = h / 2.0f - r;
-    const float centers[4][2] = {{hx, -hy}, {hx, hy}, {-hx, hy}, {-hx, -hy}};
-    const float start[4] = {-90.0f, 0.0f, 90.0f, 180.0f};
+void FlashcardUI::renderMenu(const SettingsMenu& menu) {
+    _canvas.clear(true);
+    const UserSettings& s = menu.settings();
+    _canvas.drawString(MARGIN, 46, "设置", Font48, true);
 
-    for (int ring = 0; ring < 2; ring++) {  // ring 0: 外轮廓 (填白 + 描边); ring 1: 向内 1px 再描一圈
-        float rr = r - ring;
-        int xs[16], ys[16];
-        for (int k = 0; k < 4; k++) {
-            for (int i = 0; i < 4; i++) {
-                float a = (start[k] + i * 30.0f) * (float)M_PI / 180.0f;
-                float px = centers[k][0] + rr * cosf(a);
-                float py = centers[k][1] + rr * sinf(a);
-                xs[k * 4 + i] = cx + (int)lroundf(px * c - py * s);
-                ys[k * 4 + i] = cy + (int)lroundf(px * s + py * c);
+    if (menu.editingVolume()) {
+        _canvas.drawString(MARGIN, 150, "音量", SerifZh32, true);
+        char v[8];
+        snprintf(v, sizeof(v), "%d", s.volume);
+        int w = _canvas.drawString(MARGIN, 196, v, Num120, true);
+        _canvas.drawString(MARGIN + w + 6, 280, "%", Lora34, true);
+        int filled = (s.volume + 5) / 10;
+        for (int i = 0; i < 10; i++) {
+            int x = MARGIN + 2 + i * 42;
+            if (i < filled) _canvas.fillRoundRect(x, 400, 32, 40, 6, true);
+            else {
+                _canvas.drawRoundRect(x, 400, 32, 40, 6, true);
+                _canvas.drawRoundRect(x + 1, 401, 30, 38, 5, true);
             }
         }
-        if (ring == 0) _canvas.fillPolygon(xs, ys, 16, false);
-        _canvas.drawPolygon(xs, ys, 16, true);
+        _canvas.drawString(MARGIN + 2, 470, "每次调整会播一声，听听合不合适", Font20, true);
+        drawKeyBar("▲ 大声", "● 好了", "▼ 小声");
+        return;
     }
-}
-
-void FlashcardUI::renderPowerOff() { renderPowerOff(nullptr, nullptr, 0); }
-
-// 关机页: 最上面那张卡显示最后背的单词和音标 (不显示中文, 留给她自己回想); 没有时显示 spell
-void FlashcardUI::renderPowerOff(const char* en, const char* ipa, int box) {
-    const bool has_word = en && en[0];
-    const char* word = has_word ? en : "spell";
-    const char* phon = has_word ? ipa : "/spel/";
-    const int level = (box >= 1 && box <= LEITNER_MASTERED) ? box : 3;
-
-    _canvas.clear(true);
-
-    // 扇形摊开的一叠单词卡: 后两张倾斜, 最上面一张摆正并带投影
-    const int cw = 300, ch = 200;
-    const int top_x = (UI_WIDTH - cw) / 2, top_y = 200;
-    drawTiltedCard(UI_WIDTH / 2 - 10, top_y + ch / 2 + 6, cw, ch, -9.0f);
-    drawTiltedCard(UI_WIDTH / 2 + 12, top_y + ch / 2 - 4, cw, ch, 7.0f);
-    _canvas.fillRoundRect(top_x + 6, top_y + 6, cw, ch, 14, true);
-    _canvas.fillRoundRect(top_x, top_y, cw, ch, 14, false);
-    drawOutlineButton(top_x, top_y, cw, ch, 14, 2);
-
-    // 最上面一张: 单词 + 音标
-    _canvas.drawRoundRect(top_x + 16, top_y + 14, 86, 22, 11, true);
-    _canvas.drawString(top_x + 22, top_y + 17, "# WORDS", Font16, true);
-    drawMiniBoxProgress(top_x + cw - 16 - 76, top_y + 22, level);
-
-    const int max_w = cw - 32;
-    if (_canvas.measureStringWidth(word, Font48) <= max_w) {
-        _canvas.drawStringCentered(top_y + 52, word, Font48, true);
-    } else if (_canvas.measureStringWidth(word, Font24) <= max_w) {
-        _canvas.drawStringCentered(top_y + 64, word, Font24, true);
-    } else {
-        _canvas.drawStringWrapped(top_x + 16, top_y + 46, max_w, 4, word, Font24, true, top_y + 112);
+    if (menu.editingTime()) {
+        _canvas.drawString(MARGIN, 150, "日期时间", SerifZh32, true);
+        drawDateTimeValue(menu, 0, 214);
+        static const char* const names[5] = {"年", "月", "日", "时", "分"};
+        char hint[32];
+        snprintf(hint, sizeof(hint), "正在改：%s", names[menu.timeField()]);
+        _canvas.drawString(MARGIN + 2, 400, hint, Font24, true);
+        _canvas.drawString(MARGIN + 2, 440, "长按发音键 放弃", Font20, true);
+        drawKeyBar("▲ 加", menu.timeField() == TIME_FIELD_MINUTE ? "● 保存" : "● 下一项", "▼ 减");
+        return;
     }
-    if (phon && phon[0]) {
-        const FontDef& pf =
-            fontCovers(phon, Font32) && _canvas.measureStringWidth(phon, Font32) <= max_w ? Font32 : Font24;
-        if (_canvas.measureStringWidth(phon, pf) <= max_w) _canvas.drawStringCentered(top_y + 118, phon, pf, true);
+
+    const int row_y0 = 140, row_h = 70;
+    for (int i = 0; i < MENU_ITEM_COUNT; i++) {
+        int ry = row_y0 + i * row_h;
+        int ty = ry + (row_h - 24) / 2;
+        if (i == menu.cursor()) {
+            // 选中行: 粗线框 (不用大面积实心黑, 局刷时残影少)
+            for (int t = 0; t < 3; t++) _canvas.drawRoundRect(20 + t, ry + 6 + t, UI_WIDTH - 40 - 2 * t, row_h - 12 - 2 * t, 12, true);
+        } else if (i > 0 && i - 1 != menu.cursor()) {
+            drawDashedLine(MARGIN, ry, UI_WIDTH - 2 * MARGIN);
+        }
+        const char* label = "";
+        char value[40] = "";
+        switch (i) {
+            case MENU_DECK: label = "词库"; snprintf(value, sizeof(value), "%s", menu.deckLabel()); break;
+            case MENU_NEW_PER_DAY:
+                label = "每日新词";
+                if (s.new_per_day == 0) snprintf(value, sizeof(value), "不限");
+                else snprintf(value, sizeof(value), "%d 个", s.new_per_day);
+                break;
+            case MENU_VOLUME: {
+                label = "音量";
+                int filled = (s.volume + 5) / 10;
+                for (int k = 0; k < 10; k++) {
+                    int cx = UI_WIDTH - 44 - (9 - k) * 15;
+                    if (k < filled) _canvas.fillRoundRect(cx - 5, ty + 7, 11, 11, 5, true);
+                    else _canvas.drawRoundRect(cx - 5, ty + 7, 11, 11, 5, true);
+                }
+                break;
+            }
+            case MENU_DIRECTION: label = "背卡方向"; snprintf(value, sizeof(value), "%s", s.dir == DIR_EN_TO_ZH ? "英 → 中" : "中 → 英"); break;
+            case MENU_AUTO_SPEAK: label = "切卡自动发音"; snprintf(value, sizeof(value), "%s", s.auto_speak ? "开" : "关"); break;
+            case MENU_DATETIME: {
+                label = "日期时间";
+                if (!menu.timeValid()) snprintf(value, sizeof(value), "未设置");
+                else {
+                    const LocalDateTime& t = menu.time();
+                    snprintf(value, sizeof(value), "%04d-%02d-%02d  %02d:%02d", t.year, t.month, t.day, t.hour, t.minute);
+                }
+                break;
+            }
+            default: label = "保存并退出"; break;
+        }
+        _canvas.drawString(44, ty, label, Font24, true);
+        if (value[0]) {
+            int w = _canvas.measureStringWidth(value, Font24);
+            _canvas.drawString(UI_WIDTH - 44 - w, ty, value, Font24, true);
+        }
     }
-    _canvas.drawDottedHLine(top_x + 30, top_y + 166, cw - 60, 5, true);
-
-    // 关机文字
-    _canvas.drawStringCentered(490, "已关机", Font48, true);
-    _canvas.drawDottedHLine(170, 560, UI_WIDTH - 340, 5, true);
-    _canvas.drawStringCentered(580, "按电源键开机", Font24, true);
-    _canvas.drawStringCentered(736, "汇记于欣 Huixin Cards", Font24, true);
-}
-
-void FlashcardUI::renderError(const char* title, const char* detail) {
-    _canvas.clear(true);
-    _canvas.drawRoundRect(16, 30, UI_WIDTH - 32, UI_HEIGHT - 60, 18, true);
-    _canvas.drawRoundRect(17, 31, UI_WIDTH - 34, UI_HEIGHT - 62, 17, true);
-
-    drawHeadline(title, 300);
-    _canvas.drawFastHLine(50, 380, UI_WIDTH - 100, true);
-    _canvas.drawStringWrapped(50, 410, UI_WIDTH - 100, 6, detail ? detail : "", Font24, true, 600);
-    _canvas.drawStringCentered(708, "修复后长按电源键关机, 再开机重试", Font20, true);
+    drawKeyBar("▲ 上", "● 改", "▼ 下");
 }
