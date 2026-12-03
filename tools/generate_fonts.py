@@ -19,6 +19,10 @@ CPP_PATH = os.path.join(PROJECT_DIR, "src", "ui", "font_data.cpp")
 FONT_DIR = os.path.join(PROJECT_DIR, "tools", "fonts")
 ZH_FONT_PATH = os.path.join(FONT_DIR, "NotoSansCJKsc-Medium.otf")
 EN_FONT_PATH = os.path.join(FONT_DIR, "DejaVuSansCondensed.ttf")
+# 书页风界面: 衬线中文 + 衬线英文 (都是 SIL OFL 1.1)
+ZH_SERIF_PATH = os.path.join(FONT_DIR, "NotoSerifCJKsc-SemiBold.otf")
+LORA_PATH = os.path.join(FONT_DIR, "Lora[wght].ttf")
+LORA_ITALIC_PATH = os.path.join(FONT_DIR, "Lora-Italic[wght].ttf")
 
 def deck_paths():
     # 自己的词库 (sdcard_dist, 不提交) + 仓库自带的示例词库 (sample_sdcard)
@@ -234,6 +238,80 @@ def render_glyph(ch, font_size, zh_font, en_font):
         "bitmap": bitmap
     }
 
+def load_font(path, size, weight=None):
+    f = ImageFont.truetype(path, size)
+    if weight:
+        f.set_variation_by_axes([weight])
+    return f
+
+def render_serif_glyph(ch, size, zh_path, en_path, en_weight):
+    """衬线字库: 中英文都按 4 倍灰度渲染再缩小 (笔画粗细均匀), 统一放在英文字体的基线上"""
+    en = load_font(en_path, size, en_weight)
+    use_zh = zh_path and (ord(ch) >= 0x2000 or ch in "▲▼●■□◆★☆")
+    if ch == " ":
+        w = max(1, int(round(en.getlength(" "))))
+        return {"unicode": ord(ch), "width": w, "height": size, "advance": w, "bitmap": [0] * (((w + 7) // 8) * size)}
+    k = SUPERSAMPLE
+    font = load_font(zh_path, size, None) if use_zh else en
+    big = load_font(zh_path, size * k, None) if use_zh else load_font(en_path, size * k, en_weight)
+    ascent = en.getmetrics()[0]
+    if use_zh:
+        # 中文字身居中对齐到英文大写字母高度附近: 字顶不超出 y=0
+        zb = font.getbbox(ch, anchor="ls")
+        if not zb:
+            return None
+        base = max(ascent, -zb[1])
+    else:
+        base = ascent
+    bb = font.getbbox(ch, anchor="ls")
+    if not bb or bb[2] <= bb[0]:
+        return None
+    adv = int(round(font.getlength(ch)))
+    width = max(adv, bb[2] + 1) if bb[0] >= 0 else max(adv, bb[2] - bb[0] + 1)
+    xoff = 0 if bb[0] >= 0 else -bb[0]
+    height = max(size, base + bb[3] + 1)
+    if width > 255 or height > 255 or adv > 127:
+        raise SystemExit(f"glyph {ch!r} too big for GlyphInfo ({width}x{height}, adv {adv})")
+    img = Image.new("L", (width * k, height * k), 0)
+    ImageDraw.Draw(img).text((xoff * k, base * k), ch, font=big, fill=255, anchor="ls")
+    img = img.resize((width, height), Image.BOX).point(lambda v: 1 if v >= 128 else 0, mode="1")
+    row_bytes = (width + 7) // 8
+    bitmap = []
+    px = img.load()
+    for y in range(height):
+        for b in range(row_bytes):
+            v = 0
+            for bit in range(8):
+                x = b * 8 + bit
+                if x < width and px[x, y]:
+                    v |= 1 << (7 - bit)
+            bitmap.append(v)
+    return {"unicode": ord(ch), "width": width, "height": height, "advance": adv if adv > 0 else width, "bitmap": bitmap}
+
+def generate_serif_font(font_name, size, char_list, zh_path, en_path, en_weight):
+    print(f"Generating {font_name} (size {size}px, serif)...")
+    for path in (zh_path, en_path):
+        if path and not os.path.exists(path):
+            sys.exit(f"Missing font {path}; see tools/fonts/README.md")
+    probe_zh = load_font(zh_path, size) if zh_path else None
+    probe_en = load_font(en_path, size, en_weight)
+    glyphs, skipped = [], []
+    for ch in char_list:
+        use_zh = probe_zh is not None and (ord(ch) >= 0x2000 or ch in "▲▼●■□◆★☆")
+        if probe_zh is not None and not use_zh and ord(ch) >= 0x2000:
+            continue
+        if not has_glyph(ch, probe_zh or probe_en, probe_en) and ch != " ":
+            skipped.append(ch)
+            continue
+        g = render_serif_glyph(ch, size, zh_path if use_zh else None, en_path, en_weight)
+        if g:
+            glyphs.append(g)
+    if skipped:
+        print(f"  {font_name}: {len(skipped)} chars not in the fonts, skipped: {''.join(skipped[:40])}")
+    glyphs.sort(key=lambda x: x["unicode"])
+    print(f"  {font_name}: {len(glyphs)} glyphs generated.")
+    return glyphs
+
 def generate_font(font_name, font_size, char_list):
     print(f"Generating {font_name} (size {font_size}px)...")
     for path in (ZH_FONT_PATH, EN_FONT_PATH):
@@ -282,7 +360,7 @@ def main():
 
     f16_glyphs = generate_font("Font16", 16, chars_16)
     f24_glyphs = generate_font("Font24", 24, chars_24)
-    f48_glyphs = generate_font("Font48", 48, chars_48)
+    f48_glyphs = generate_serif_font("Font48", 48, chars_48, ZH_SERIF_PATH, LORA_PATH, 600)
     # Font 64: 英→中正面的大字单词 (ASCII + 带重音拉丁字母)
     f64_glyphs = generate_font("Font64", 64, sorted(set(ascii_chars + latin_extra())))
     # Font 32: 英→中正面的音标
@@ -290,8 +368,22 @@ def main():
                           [c for c in collect_deck_field("ipa") if ord(c) >= 32]))
     f32_glyphs = generate_font("Font32", 32, chars_32)
     # Font 20: ASCII + UI 文案 (中文小字从 16px 放大到 20px, 笔画更均匀)
-    chars_20 = sorted(set(ascii_chars + collect_ui_characters()))
+    # 也放进全部常用汉字: 候选词提示、提示页里会出现词典里的任意字
+    chars_20 = sorted(set(ascii_chars + collect_ui_characters() + gb2312_hanzi() + gb2312_symbols()))
     f20_glyphs = generate_font("Font20", 20, chars_20)
+
+    # 书页风: 衬线中文 (GB2312 全部汉字, 释义可能是任意字) + Lora 英文
+    zh_full = sorted(set(ascii_chars + gb2312_hanzi() + gb2312_symbols() + latin_extra() + collect_ui_characters()))
+    serif_extra = []
+    serif_extra.append(("SerifZh32", generate_serif_font("SerifZh32", 32, zh_full, ZH_SERIF_PATH, LORA_PATH, 600)))
+    serif_extra.append(("SerifZh24", generate_serif_font("SerifZh24", 24, zh_full, ZH_SERIF_PATH, LORA_PATH, 500)))
+    latin = sorted(set(ascii_chars + latin_extra() + list("\u201c\u201d\u2018\u2019\u2026\u2013\u2014")))
+    for name, size, path, weight in (("Lora80", 80, LORA_PATH, 600), ("Lora56", 56, LORA_PATH, 600),
+                                     ("Lora34", 34, LORA_PATH, 600), ("Lora22", 22, LORA_PATH, 400),
+                                     ("Lora22i", 22, LORA_ITALIC_PATH, 400), ("Lora18", 18, LORA_PATH, 400),
+                                     ("Lora18i", 18, LORA_ITALIC_PATH, 500), ("Lora14", 14, LORA_PATH, 600)):
+        serif_extra.append((name, generate_serif_font(name, size, latin, None, path, weight)))
+    serif_extra.append(("Num120", generate_serif_font("Num120", 120, list("0123456789% "), None, LORA_PATH, 700)))
 
     # Write Header
     print(f"Writing {HEADER_PATH}...")
@@ -328,6 +420,18 @@ extern const FontDef Font48;
 extern const FontDef Font64;  // 拉丁字母 (含重音), 无汉字
 extern const FontDef Font32;  // 拉丁字母 + 音标, 无汉字
 extern const FontDef Font20;  // 仅 ASCII + UI 文案
+// 书页风界面 (衬线)
+extern const FontDef SerifZh32;  // 思源宋体 SemiBold 32px, GB2312 全部汉字 + Lora 英文
+extern const FontDef SerifZh24;  // 思源宋体 SemiBold 24px, 同上
+extern const FontDef Lora80;     // 正面大字单词
+extern const FontDef Lora56;     // 背面/查词结果的单词
+extern const FontDef Lora34;     // 列表里的单词
+extern const FontDef Lora22;     // 英文释义
+extern const FontDef Lora22i;    // 例句 (斜体)
+extern const FontDef Lora18;     // 页码、电量
+extern const FontDef Lora18i;    // 词性、署名 (斜体)
+extern const FontDef Lora14;     // MEANING / EXAMPLE 小标题
+extern const FontDef Num120;     // 大数字 (天数、音量)
 
 // 高效二分查找字符点阵
 const GlyphInfo* font_find_glyph(const FontDef& font, uint32_t unicode);
@@ -363,13 +467,19 @@ const GlyphInfo* font_find_glyph(const FontDef& font, uint32_t unicode);
         dump_bitmaps("f64", f64_glyphs)
         dump_bitmaps("f32", f32_glyphs)
         dump_bitmaps("f20", f20_glyphs)
+        for name, gl in serif_extra:
+            dump_bitmaps(name.lower(), gl)
 
         f.write(f"const FontDef Font16 = {{ 16, {len(f16_glyphs)}, f16_glyphs }};\n")
         f.write(f"const FontDef Font24 = {{ 24, {len(f24_glyphs)}, f24_glyphs }};\n")
         f.write(f"const FontDef Font48 = {{ 48, {len(f48_glyphs)}, f48_glyphs }};\n")
         f.write(f"const FontDef Font32 = {{ 32, {len(f32_glyphs)}, f32_glyphs }};\n")
         f.write(f"const FontDef Font64 = {{ 64, {len(f64_glyphs)}, f64_glyphs }};\n")
-        f.write(f"const FontDef Font20 = {{ 20, {len(f20_glyphs)}, f20_glyphs }};\n\n")
+        f.write(f"const FontDef Font20 = {{ 20, {len(f20_glyphs)}, f20_glyphs }};\n")
+        for name, gl in serif_extra:
+            size = int("".join(c for c in name if c.isdigit()))
+            f.write(f"const FontDef {name} = {{ {size}, {len(gl)}, {name.lower()}_glyphs }};\n")
+        f.write("\n")
 
         f.write("""const GlyphInfo* font_find_glyph(const FontDef& font, uint32_t unicode) {
     if (font.glyphs == nullptr || font.glyph_count == 0) return nullptr;
