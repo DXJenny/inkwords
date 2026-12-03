@@ -122,12 +122,12 @@ static void copy_field(char* dst, size_t cap, const char* src) {
 
 bool dict_parse_line(char* line, DictEntry& e) {
     memset(&e, 0, sizeof(e));
-    char* fields[4] = {nullptr, nullptr, nullptr, nullptr};
+    char* fields[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     int nf = 0;
     char* p = line;
     fields[nf++] = p;
     while (*p && *p != '\n' && *p != '\r') {
-        if (*p == '\t' && nf < 4) { *p = '\0'; fields[nf++] = p + 1; }
+        if (*p == '\t' && nf < 6) { *p = '\0'; fields[nf++] = p + 1; }
         p++;
     }
     *p = '\0';
@@ -140,6 +140,8 @@ bool dict_parse_line(char* line, DictEntry& e) {
     copy_field(e.ipa, sizeof(e.ipa), fields[1]);
     copy_field(e.zh, sizeof(e.zh), fields[2]);
     copy_field(e.def, sizeof(e.def), fields[3]);
+    copy_field(e.ex_en, sizeof(e.ex_en), fields[4]);
+    copy_field(e.ex_zh, sizeof(e.ex_zh), fields[5]);
     return true;
 }
 
@@ -196,4 +198,54 @@ bool asr_to_query(const char* asr_text, char* out, size_t out_len, const DictInd
     }
     snprintf(out, out_len, "%s", tok[pick]);
     return out[0] != '\0';
+}
+
+// 第一个 >= key 的下标 (索引按词排序)
+static int lower_bound_word(const DictIndex& d, const char* key) {
+    int lo = 0, hi = d.count;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (strcmp(dict_word_at(d, mid), key) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+int dict_prefix(const DictIndex& d, const char* prefix, int* out, int max) {
+    size_t pl = strlen(prefix);
+    if (pl == 0 || max <= 0) return 0;
+    int n = 0;
+    for (int i = lower_bound_word(d, prefix); i < d.count; i++) {
+        const char* w = dict_word_at(d, i);
+        if (strncmp(w, prefix, pl) != 0) break;
+        uint16_t r = dict_rank_at(d, i);
+        if (r == 0xFFFF) continue;  // 变形词不列, 原形会列
+        // 按常用度插入 (小的在前), 只留前 max 个
+        int pos = n;
+        while (pos > 0 && dict_rank_at(d, out[pos - 1]) > r) pos--;
+        if (pos >= max) continue;
+        int last = n < max ? n : max - 1;
+        for (int k = last; k > pos; k--) out[k] = out[k - 1];
+        out[pos] = i;
+        if (n < max) n++;
+    }
+    return n;
+}
+
+char dict_next_letter(const DictIndex& d, const char* prefix) {
+    size_t pl = strlen(prefix);
+    uint32_t score[26] = {0};
+    for (int i = lower_bound_word(d, prefix); i < d.count; i++) {
+        const char* w = dict_word_at(d, i);
+        if (strncmp(w, prefix, pl) != 0) break;
+        char c = w[pl];
+        if (c < 'a' || c > 'z') continue;
+        uint16_t r = dict_rank_at(d, i);
+        if (r == 0xFFFF) continue;
+        score[c - 'a'] += 65536u / (1u + r / 64u);  // 越常用权重越大
+    }
+    int best = -1;
+    for (int k = 0; k < 26; k++)
+        if (score[k] && (best < 0 || score[k] > score[best])) best = k;
+    return best < 0 ? 0 : (char)('a' + best);
 }
