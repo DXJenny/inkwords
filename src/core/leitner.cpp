@@ -51,6 +51,15 @@ bool store_put(ProgressStore& store, const char* en, const CardProgress& p) {
     return store_put_key(store, key, p.box, p.due_day);
 }
 
+bool store_get(const ProgressStore& store, const char* en, CardProgress& out) {
+    char key[sizeof(WordProgress::word)];
+    progress_word_key(en, key, sizeof(key));
+    int at;
+    if (!store_find(store, key, &at)) return false;
+    out = {store.items[at].box, store.items[at].due_day, true};
+    return true;
+}
+
 bool store_parse(const char* json, size_t len, ProgressStore& store) {
     store.count = 0;
     store.state = {0, 0};
@@ -65,7 +74,7 @@ bool store_parse(const char* json, size_t len, ProgressStore& store) {
         if (strlen(kv.key().c_str()) >= sizeof(key)) continue;
         progress_word_key(kv.key().c_str(), key, sizeof(key));
         int box = kv.value()["b"] | 1;
-        box = box < 1 ? 1 : box > LEITNER_BOX_COUNT ? LEITNER_BOX_COUNT : box;
+        box = box < 1 ? 1 : box > LEITNER_MASTERED ? LEITNER_MASTERED : box;
         if (!store_put_key(store, key, (uint8_t)box, kv.value()["d"] | 0)) break;
     }
     return true;
@@ -140,10 +149,11 @@ void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& st
     p.seen = true;
     if (remembered) {
         if (p.box < LEITNER_BOX_COUNT) p.box++;
+        else p.box = LEITNER_MASTERED;  // 盒 6 (约一个月后) 仍记得: 毕业
     } else {
         p.box = 1;
     }
-    p.due_day = today + LEITNER_BOX_DAYS[p.box];
+    p.due_day = p.box == LEITNER_MASTERED ? (int32_t)LEITNER_MASTERED_DUE : today + LEITNER_BOX_DAYS[p.box];
 }
 
 static uint32_t xorshift(uint32_t& s) {
@@ -201,11 +211,11 @@ int study_count_unseen(const CardProgress* progress, const int* candidates, int 
     return c;
 }
 
-void study_count_boxes(const CardProgress* progress, const int* candidates, int n, int counts[6]) {
-    memset(counts, 0, 6 * sizeof(int));
+void study_count_boxes(const CardProgress* progress, const int* candidates, int n, int counts[8]) {
+    memset(counts, 0, 8 * sizeof(int));
     for (int i = 0; i < n; i++) {
         const CardProgress& p = progress[candidates[i]];
         if (!p.seen) counts[0]++;
-        else if (p.box >= 1 && p.box <= 5) counts[p.box]++;
+        else if (p.box >= 1 && p.box <= LEITNER_MASTERED) counts[p.box]++;
     }
 }
