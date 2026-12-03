@@ -16,6 +16,19 @@ jobs:
         run: |
           sed -i 's/^platform = espressif32$/platform = espressif32@7.1.0/' platformio.ini
           grep -n "^platform" platformio.ini
+      - name: Generate fonts (书页风字库)
+        run: |
+          pip install pillow
+          cd tools/fonts
+          curl -sSfL -o "Lora[wght].ttf" "https://raw.githubusercontent.com/google/fonts/main/ofl/lora/Lora%5Bwght%5D.ttf"
+          curl -sSfL -o "Lora-Italic[wght].ttf" "https://raw.githubusercontent.com/google/fonts/main/ofl/lora/Lora-Italic%5Bwght%5D.ttf"
+          curl -sSfL -o NotoSerifCJKsc-SemiBold.otf https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-SemiBold.otf
+          curl -sSfL -o NotoSansCJKsc-Medium.otf https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf
+          curl -sSfL -o /tmp/dejavu.tar.bz2 https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
+          tar xjf /tmp/dejavu.tar.bz2 -C /tmp && cp /tmp/dejavu-fonts-ttf-2.37/ttf/DejaVuSansCondensed.ttf .
+          cd ../..
+          python tools/generate_fonts.py
+          ls -l src/ui/font_data.cpp include/font_data.h
       - name: Build firmware
         run: pio run -e esp32-s3-epaper
       - name: Merge into one bin
