@@ -206,7 +206,7 @@ void FlashcardUI::renderFront(const WordCard& card, const CardProgress& prog, in
 
     // 9. 底部全局操作导引 (卡片外部, y = 724 .. 776)
     _canvas.drawStringCentered(726, "▲ 看答案        ▼ 记住了", Font20, true);
-    drawFooter(FOOTER_Y, "长按 BOOT 键打开设置");
+    drawFooter(FOOTER_Y, "长按中键 查单词 · 长按 BOOT 设置");
 }
 
 void FlashcardUI::renderBack(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards) {
@@ -286,7 +286,7 @@ void FlashcardUI::renderBack(const WordCard& card, const CardProgress& prog, int
     _canvas.drawString((UI_WIDTH - t2_w) / 2, 705, "▼ 下拨 · 记住了  (+1盒晋级)", Font24, true);
 
     // 底部提示: 与正面同一位置, 翻面时不跳
-    drawFooter(FOOTER_Y, "长按 BOOT 键打开设置");
+    drawFooter(FOOTER_Y, "长按中键 查单词 · 长按 BOOT 设置");
 }
 
 void FlashcardUI::drawFooter(int y, const char* normal) {
@@ -353,7 +353,7 @@ void FlashcardUI::renderDone(int total_cards, const int box_counts[8], int tomor
     int rst_w = _canvas.measureStringWidth("● 按中键 · 再过一遍全部词", Font24);
     _canvas.drawString((UI_WIDTH - rst_w) / 2, 617, "● 按中键 · 再过一遍全部词", Font24, true);
 
-    drawFooter(710, "Leitner 间隔复习 · 明日继续保持");
+    drawFooter(710, "长按中键 查单词 · 长按 BOOT 设置");
 }
 
 void FlashcardUI::drawVolumeBar(int x, int y, int volume) {
