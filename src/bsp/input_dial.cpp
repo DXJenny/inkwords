@@ -2,6 +2,7 @@
 
 static const uint32_t DEBOUNCE_DELAY_MS = 25;
 static const uint32_t LONG_PRESS_MS     = 1200;
+static const uint32_t DIAL_LONG_PRESS_MS = 800;   // 拨轮中键长按: 进入 / 退出查单词
 static const uint32_t SAMPLE_PERIOD_MS  = 2;
 static const uint32_t TASK_STACK_BYTES  = 3072;
 
@@ -45,7 +46,21 @@ input_event_t InputDial::sample() {
     bool trig_down    = _deb_down.update(digitalRead(_btn_down.pin), now);
 
     if (_pwr.update(digitalRead(BTN_PWR_PIN) == HIGH, now)) return EVT_PWR_LONG_PRESS;
-    if (trig_confirm) return EVT_DIAL_CONFIRM;
+    // 中键: 按下时只记时间; 松开时是短按 (EVT_DIAL_CONFIRM), 按住满 DIAL_LONG_PRESS_MS 是长按
+    if (trig_confirm) {
+        _btn_confirm.press_start_time = now;
+        _btn_confirm.long_press_emitted = false;
+        _confirm_down = true;
+    }
+    if (_confirm_down) {
+        if (!_deb_confirm.isPressed()) {
+            _confirm_down = false;
+            if (!_btn_confirm.long_press_emitted) return EVT_DIAL_CONFIRM;
+        } else if (!_btn_confirm.long_press_emitted && now - _btn_confirm.press_start_time >= DIAL_LONG_PRESS_MS) {
+            _btn_confirm.long_press_emitted = true;
+            return EVT_DIAL_LONG_PRESS;
+        }
+    }
     if (trig_up)      return EVT_DIAL_UP;
     if (trig_down)    return EVT_DIAL_DOWN;
 

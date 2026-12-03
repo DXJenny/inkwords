@@ -109,7 +109,7 @@ bool AudioEs8311::begin(uint32_t sample_rate) {
 
     // I2S 需先输出 MCLK, ES8311 才能按其时钟工作
     i2s_config_t cfg = {};
-    cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
+    cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_RX);  // RX: ES8311 ADC (麦克风)
     cfg.sample_rate = sample_rate;
     cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
     cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
@@ -132,7 +132,7 @@ bool AudioEs8311::begin(uint32_t sample_rate) {
     pins.bck_io_num = AUDIO_I2S_BCLK_PIN;
     pins.ws_io_num = AUDIO_I2S_WS_PIN;
     pins.data_out_num = AUDIO_I2S_DOUT_PIN;
-    pins.data_in_num = I2S_PIN_NO_CHANGE;
+    pins.data_in_num = AUDIO_I2S_DIN_PIN;
     err = i2s_set_pin(I2S_PORT, &pins);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_set_pin failed: %s", esp_err_to_name(err));
@@ -227,4 +227,23 @@ void AudioEs8311::playTone(uint32_t freq_hz, uint32_t duration_ms) {
         writeStereo(buf, n);
     }
     endStream();
+}
+
+void AudioEs8311::flushInput() {
+    if (!_ready) return;
+    int16_t junk[2 * 240];
+    size_t got = 0;
+    // 读到没有现成数据为止 (超时 0)
+    for (int i = 0; i < 64; i++) {
+        got = 0;
+        i2s_read(I2S_PORT, junk, sizeof(junk), &got, 0);
+        if (got == 0) break;
+    }
+}
+
+size_t AudioEs8311::readStereo(int16_t* out, size_t max_frames, uint32_t timeout_ms) {
+    if (!_ready || !out || max_frames == 0) return 0;
+    size_t got = 0;
+    i2s_read(I2S_PORT, out, max_frames * 2 * sizeof(int16_t), &got, pdMS_TO_TICKS(timeout_ms));
+    return got / (2 * sizeof(int16_t));
 }
