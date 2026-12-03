@@ -5,6 +5,8 @@ on:
     paths:
       - "decks_src/**"
       - ".github/workflows/build-tf-card.yml"
+      - "tools/build_dict.py"
+      - "tools/lookup.example.txt"
 jobs:
   card:
     runs-on: ubuntu-latest
@@ -49,6 +51,13 @@ jobs:
           json.dump(man, open(out + "/decks/manifest.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
           print("audio files:", len(os.listdir(out + "/audio")))
           PY
+      - name: Build offline dictionary (ECDICT) and config example
+        run: |
+          git clone -q --depth 1 https://github.com/skywind3000/ECDICT.git /tmp/ecdict
+          python tools/build_dict.py /tmp/ecdict/ecdict.csv dist/spell/dict
+          mkdir -p dist/spell/config
+          cp tools/lookup.example.txt dist/spell/config/lookup.example.txt
+          ls -l dist/spell/dict dist/spell/config
       - uses: actions/upload-artifact@v4
         with:
           name: tf-card-spell
