@@ -8,6 +8,7 @@ on:
       - "tools/build_dict.py"
       - "tools/build_examples.py"
       - "tools/lookup.example.txt"
+      - "tools/quotes.txt"
 jobs:
   card:
     runs-on: ubuntu-latest
@@ -66,6 +67,7 @@ jobs:
           python tools/build_dict.py /tmp/ecdict/ecdict.csv dist/spell/dict /tmp/examples.tsv
           mkdir -p dist/spell/config
           cp tools/lookup.example.txt dist/spell/config/lookup.example.txt
+          cp tools/quotes.txt dist/spell/config/quotes.txt
           ls -l dist/spell/dict dist/spell/config
       - uses: actions/upload-artifact@v4
         with:
