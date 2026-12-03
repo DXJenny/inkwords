@@ -52,6 +52,7 @@ private:
     DialDebounce _deb_down;
     DialDebounce _deb_confirm;
     PowerKey     _pwr;
+    bool         _confirm_down = false;  // 中键已按下、还没松开
 
     PendingEvent _pending;
 

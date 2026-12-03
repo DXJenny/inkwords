@@ -9,10 +9,12 @@
  * @brief 墨词 InkWords 核心数据结构定义
  */
 
-// Leitner 5盒复习间隔 (单位: 天)
-// index 1..5 对应 盒1..盒5
-static const uint8_t LEITNER_BOX_DAYS[6] = {0, 1, 2, 4, 7, 14};
-#define LEITNER_BOX_COUNT 5
+// Leitner 6 盒复习间隔 (单位: 天), index 1..6 对应 盒1..盒6
+// 盒 6 再答"记住了"就毕业为"已掌握" (LEITNER_MASTERED): 不再进入每日队列; 任何时候答"没记住"回盒 1
+static const uint8_t LEITNER_BOX_DAYS[7] = {0, 1, 2, 4, 7, 14, 30};
+#define LEITNER_BOX_COUNT 6
+#define LEITNER_MASTERED  7
+#define LEITNER_MASTERED_DUE 2000000000L  // 已掌握的到期日: 永远不到期
 
 // 背卡方向
 typedef enum {
@@ -26,7 +28,8 @@ typedef enum {
     VIEW_CARD_BACK  = 1,    // 卡片背面 (已揭晓答案, 待评定 没记住/记住了)
     VIEW_MENU_MODAL = 2,    // 快捷设置/词库切换弹层
     VIEW_DONE_STATE = 3,    // 今日复习完成页
-    VIEW_ERROR      = 4     // 错误页 (无 TF 卡 / 词库读取失败)
+    VIEW_ERROR      = 4,    // 错误页 (无 TF 卡 / 词库读取失败)
+    VIEW_LOOKUP     = 5     // 查单词 (语音识别 + 离线词典)
 } ui_view_state_t;
 
 // 按键动作事件
@@ -38,7 +41,8 @@ typedef enum {
     EVT_BOOT_CLICK,         // BOOT 单击 (GPIO 0): 重播发音
     EVT_BOOT_DOUBLE_CLICK,  // BOOT 双击 (GPIO 0): 打开/关闭设置菜单
     EVT_BOOT_LONG_PRESS,    // BOOT 长按 (GPIO 0): 打开设置菜单
-    EVT_PWR_LONG_PRESS      // 电源键长按 2 秒 (GPIO 1): 关机
+    EVT_PWR_LONG_PRESS,     // 电源键长按 2 秒 (GPIO 1): 关机
+    EVT_DIAL_LONG_PRESS     // 拨轮中键长按 0.8 秒: 进入 / 退出查单词
 } input_event_t;
 
 // 单张单词卡数据结构 (常驻 PSRAM)

@@ -36,6 +36,9 @@ public:
         return false;
     }
 
+    // 当前是否处于按下状态 (按下沿之后, 松开确认之前)
+    bool isPressed() const { return !_released; }
+
 private:
     bool     _released = true;
     bool     _high_since_valid = false;

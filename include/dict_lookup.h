@@ -1,0 +1,51 @@
+#ifndef DICT_LOOKUP_H
+#define DICT_LOOKUP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/**
+ * @file dict_lookup.h
+ * @brief 离线词典查找 (纯逻辑, 可在主机上测试)
+ *  dict.idx: 按单词排序的 32 字节记录 = 单词 (26 字节, 小写, 0 结尾) + uint16 LE 常用度 (越小越常用, 变形 65535)
+ *            + uint32 LE 偏移 (dict.dat 内)
+ *  dict.dat: 每行 "word\tipa\tzh\tdef" 或 "form\t=lemma" (屈折形式指向原形)
+ */
+
+#define DICT_REC_SIZE  32
+#define DICT_WORD_MAX  26
+#define DICT_MAX_CANDS 5
+
+struct DictIndex {
+    const uint8_t* data;  // dict.idx 整个文件 (调用方读进内存, 约 2MB, 放 PSRAM)
+    int            count; // 记录数 = 文件大小 / 32
+};
+
+struct DictEntry {
+    char word[DICT_WORD_MAX];
+    char ipa[64];
+    char zh[160];
+    char def[224];
+    char lemma[DICT_WORD_MAX];  // 非空表示这是变形, 原形是 lemma
+};
+
+const char* dict_word_at(const DictIndex& d, int i);
+uint32_t    dict_offset_at(const DictIndex& d, int i);
+uint16_t    dict_rank_at(const DictIndex& d, int i);
+
+// 精确查找 (word 须已小写), 返回记录下标或 -1
+int dict_find(const DictIndex& d, const char* word);
+
+// 候选词: 精确命中排第一 (也试空格换连字符、去空格), 其后按编辑距离 (1, 2)、前缀相似、常用度排序,
+// 变形 (如 dilemmas) 排在原形词后面; 最多 max 个, 返回个数
+int dict_suggest(const DictIndex& d, const char* query, int* out, int max);
+
+// 解析 dict.dat 的一行 (会改写 line); 成功返回 true
+bool dict_parse_line(char* line, DictEntry& e);
+
+// 语音识别文本 -> 查询词: 转小写、去标点; 全是单个字母 (念字母拼写) 时拼成一个词;
+// 不超过 3 个词时取整句 (可能是词组); 更长的句子取词典里最不常用的那个词 (d 为 nullptr 时取第一个词)。
+// 返回 out 是否非空
+bool asr_to_query(const char* asr_text, char* out, size_t out_len, const DictIndex* d = nullptr);
+
+#endif // DICT_LOOKUP_H

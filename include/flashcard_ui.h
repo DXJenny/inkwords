@@ -4,6 +4,7 @@
 #include "canvas_480x800.h"
 #include "spell_types.h"
 #include "settings_menu.h"
+#include "dict_lookup.h"
 
 /**
  * @file flashcard_ui.h
@@ -36,7 +37,7 @@ public:
     void renderBack(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards);
 
     // 渲染今日完成页: 盒子分布 (box_counts[0] 为未学, [1..5] 为各盒), 以及明天到期的复习卡数 / 可学的新词数
-    void renderDone(int total_cards, const int box_counts[6], int tomorrow_due, int tomorrow_new);
+    void renderDone(int total_cards, const int box_counts[8], int tomorrow_due, int tomorrow_new);
 
     // RTC 未对时: 页面底部提示在设置里设时间
     void setClockWarning(bool on) { _clock_warning = on; }
@@ -46,9 +47,25 @@ public:
 
     // 渲染关机页 (断电后墨水屏保留此画面)
     void renderPowerOff();
+    // 关机页卡片显示指定单词 (en 为空时显示默认的 spell); box: 1~5
+    void renderPowerOff(const char* en, const char* ipa, int box);
 
     // 渲染错误页 (如未检测到 TF 卡 / 词库读取失败), detail 自动换行
     void renderError(const char* title, const char* detail);
+
+    // ---- 查单词 (lookup_ui.cpp) ----
+    // 首页: 怎么说; wifi_ok 为 false 时提示还没连网
+    void renderLookupHome(bool wifi_ok);
+    // 录音中: 剩余秒数
+    void renderLookupListening(int seconds_left);
+    // 等待中 (连网 / 识别), title 如 "识别中"
+    void renderLookupBusy(const char* title, const char* detail);
+    // 候选词列表: heard 为识别到的文字; words/hints 各 n 个 (hint 为简短中文), sel 为当前选中
+    void renderLookupCandidates(const char* heard, const char* const* words, const char* const* hints, int n, int sel);
+    // 查词结果: form_of 非空表示查的是变形 (如 went 是 go 的变形); status 为底部按钮文字
+    void renderLookupResult(const DictEntry& e, const char* form_of, const char* status);
+    // 提示页 (没听清 / 没连网 / 没找到); detail 用 '\n' 分行
+    void renderLookupMessage(const char* title, const char* detail);
 
 private:
     Canvas480x800& _canvas;
@@ -70,6 +87,8 @@ private:
     void drawDateTimeValue(const SettingsMenu& menu, int right, int y);
     void drawHeadline(const char* text, int y, bool large = false);
     void drawTiltedCard(int cx, int cy, int w, int h, float degrees);
+    void drawLookupHeader();
+    void drawMicIcon(int cx, int cy, bool filled);
 };
 
 #endif // FLASHCARD_UI_H

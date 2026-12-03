@@ -8,7 +8,7 @@
 /**
  * @file leitner.h
  * @brief Leitner 5 盒调度与进度文件 (纯逻辑, 可在主机上测试), 规则:
- *        记住了升一盒 (最高盒 5), 没记住回盒 1; 下次到期 = 今天 + LEITNER_BOX_DAYS[盒]。
+ *        记住了升一盒 (盒 1~6, 盒 6 再记住就"已掌握", 不再出现), 没记住回盒 1; 下次到期 = 今天 + LEITNER_BOX_DAYS[盒]。
  *
  * 进度按单词 (去首尾空格、转小写) 在所有词库间共享, 存于 userdata/progress.json, 只记学过的词:
  *   {"day":20746,"new_today":3,"words":{"apple":{"b":2,"d":20748}, ...}}
@@ -52,6 +52,9 @@ size_t store_json_capacity(const ProgressStore& store);
 // 按每张卡的单词从表里取进度到 progress[0..deck.count); 表里没有的为盒 1 未学过
 void store_load_deck(const ProgressStore& store, const Deck& deck, CardProgress* progress);
 
+// 取一个词的进度 (学过才有); 没学过返回 false
+bool store_get(const ProgressStore& store, const char* en, CardProgress& out);
+
 // 记下一个词的进度 (已有则更新); 表满且是新词时返回 false
 bool store_put(ProgressStore& store, const char* en, const CardProgress& p);
 
@@ -72,8 +75,8 @@ int study_build_queue(const CardProgress* progress, const int* candidates, int n
 // 完成页统计: candidates 中到 day 为止到期的已学卡数 / 还没学过的卡数
 int study_count_due(const CardProgress* progress, const int* candidates, int n, int32_t day);
 int study_count_unseen(const CardProgress* progress, const int* candidates, int n);
-// 完成页盒子分布: counts[0] 为没学过的卡, counts[1..5] 为已学卡所在盒子
-void study_count_boxes(const CardProgress* progress, const int* candidates, int n, int counts[6]);
+// 完成页盒子分布: counts[0] 为没学过的卡, counts[1..6] 为已学卡所在盒子, counts[7] 为已掌握
+void study_count_boxes(const CardProgress* progress, const int* candidates, int n, int counts[8]);
 
 // "再过一遍全部词": candidates 全部打乱
 int study_build_all(const int* candidates, int n, uint32_t seed, int* out);
