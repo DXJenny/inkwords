@@ -63,11 +63,11 @@ void FlashcardUI::drawSpeakerIcon(int x, int y) {
 }
 
 void FlashcardUI::drawMiniBoxProgress(int x, int y, int active_box) {
-    // 精致微缩 5 段进度条 (每个长 12, 高 7, 间距 4, 总宽 76px)
-    const int seg_w = 12;
+    // 精致微缩 6 段进度条 (每个长 10, 高 7, 间距 3, 总宽 75px); 已掌握时全满
+    const int seg_w = 10;
     const int seg_h = 7;
-    const int spacing = 4;
-    for (int i = 1; i <= 5; i++) {
+    const int spacing = 3;
+    for (int i = 1; i <= LEITNER_BOX_COUNT; i++) {
         int sx = x + (i - 1) * (seg_w + spacing);
         if (i <= active_box) {
             _canvas.fillRoundRect(sx, y, seg_w, seg_h, 2, true); // 实心黑条
@@ -164,7 +164,8 @@ void FlashcardUI::renderFront(const WordCard& card, const CardProgress& prog, in
     }
     // 右侧: 当前盒子等级
     char box_tag[32];
-    snprintf(box_tag, sizeof(box_tag), "★ Leitner 盒 %d", prog.box);
+    if (prog.box >= LEITNER_MASTERED) snprintf(box_tag, sizeof(box_tag), "★ 已掌握");
+    else snprintf(box_tag, sizeof(box_tag), "★ Leitner 盒 %d", prog.box);
     int btag_w = _canvas.measureStringWidth(box_tag, Font16);
     _canvas.drawString(UI_WIDTH - 34 - btag_w, 74, box_tag, Font16, true);
 
@@ -292,7 +293,7 @@ void FlashcardUI::drawFooter(int y, const char* normal) {
     _canvas.drawStringCentered(y, _clock_warning ? "时钟未校准 · 请在设置里设时间" : normal, Font20, true);
 }
 
-void FlashcardUI::renderDone(int total_cards, const int box_counts[6], int tomorrow_due, int tomorrow_new) {
+void FlashcardUI::renderDone(int total_cards, const int box_counts[8], int tomorrow_due, int tomorrow_new) {
     _canvas.clear(true);
 
     // 拟物卡片外框
@@ -307,20 +308,21 @@ void FlashcardUI::renderDone(int total_cards, const int box_counts[6], int tomor
 
     _canvas.drawFastHLine(50, 190, UI_WIDTH - 100, true);
 
-    _canvas.drawStringCentered(213, "◆ Leitner 5 盒进阶分布 ◆", Font20, true);
+    _canvas.drawStringCentered(213, "◆ Leitner 6 盒进阶分布 ◆", Font20, true);
 
-    // 绘制 未学 + 5 盒统计柱状条
-    int cur_y = 255;
-    for (int i = 0; i <= 5; i++) {
+    // 绘制 未学 + 6 盒 + 已掌握 统计柱状条 (行距 36)
+    int cur_y = 245;
+    for (int i = 0; i <= LEITNER_MASTERED; i++) {
         char label[16];
         if (i == 0) snprintf(label, sizeof(label), "未学");
+        else if (i == LEITNER_MASTERED) snprintf(label, sizeof(label), "已掌握");
         else snprintf(label, sizeof(label), "盒 %d", i);
         _canvas.drawString(50, cur_y, label, Font24, true);
 
         // 统计条背景框 (长 200, 高 18)
-        int bar_x = 110;
+        int bar_x = 130;
         int bar_y = cur_y + 4;
-        int bar_w = 200;
+        int bar_w = 180;
         int bar_h = 16;
         _canvas.drawRoundRect(bar_x, bar_y, bar_w, bar_h, 4, true);
 
@@ -334,14 +336,14 @@ void FlashcardUI::renderDone(int total_cards, const int box_counts[6], int tomor
 
         // 数量与掌握标记
         char count_str[32];
-        if (i == 5 && count > 0) {
-            snprintf(count_str, sizeof(count_str), "%d 张 ★ 掌握", count);
+        if (i == LEITNER_MASTERED && count > 0) {
+            snprintf(count_str, sizeof(count_str), "%d 张 ★", count);
         } else {
             snprintf(count_str, sizeof(count_str), "%d 张", count);
         }
         _canvas.drawString(bar_x + bar_w + 12, cur_y, count_str, Font24, true);
 
-        cur_y += 48;
+        cur_y += 36;
     }
 
     _canvas.drawDottedHLine(50, 560, UI_WIDTH - 100, 6, true);
@@ -501,7 +503,15 @@ void FlashcardUI::drawTiltedCard(int cx, int cy, int w, int h, float degrees) {
     }
 }
 
-void FlashcardUI::renderPowerOff() {
+void FlashcardUI::renderPowerOff() { renderPowerOff(nullptr, nullptr, 0); }
+
+// 关机页: 最上面那张卡显示最后背的单词和音标 (不显示中文, 留给她自己回想); 没有时显示 spell
+void FlashcardUI::renderPowerOff(const char* en, const char* ipa, int box) {
+    const bool has_word = en && en[0];
+    const char* word = has_word ? en : "spell";
+    const char* phon = has_word ? ipa : "/spel/";
+    const int level = (box >= 1 && box <= LEITNER_MASTERED) ? box : 3;
+
     _canvas.clear(true);
 
     // 扇形摊开的一叠单词卡: 后两张倾斜, 最上面一张摆正并带投影
@@ -513,12 +523,24 @@ void FlashcardUI::renderPowerOff() {
     _canvas.fillRoundRect(top_x, top_y, cw, ch, 14, false);
     drawOutlineButton(top_x, top_y, cw, ch, 14, 2);
 
-    // 最上面一张: 单词卡正反两面的信息
+    // 最上面一张: 单词 + 音标
     _canvas.drawRoundRect(top_x + 16, top_y + 14, 86, 22, 11, true);
     _canvas.drawString(top_x + 22, top_y + 17, "# WORDS", Font16, true);
-    drawMiniBoxProgress(top_x + cw - 16 - 76, top_y + 22, 3);
-    _canvas.drawStringCentered(top_y + 52, "spell", Font48, true);
-    _canvas.drawStringCentered(top_y + 118, "/spel/ · 拼写", Font24, true);
+    drawMiniBoxProgress(top_x + cw - 16 - 76, top_y + 22, level);
+
+    const int max_w = cw - 32;
+    if (_canvas.measureStringWidth(word, Font48) <= max_w) {
+        _canvas.drawStringCentered(top_y + 52, word, Font48, true);
+    } else if (_canvas.measureStringWidth(word, Font24) <= max_w) {
+        _canvas.drawStringCentered(top_y + 64, word, Font24, true);
+    } else {
+        _canvas.drawStringWrapped(top_x + 16, top_y + 46, max_w, 4, word, Font24, true, top_y + 112);
+    }
+    if (phon && phon[0]) {
+        const FontDef& pf =
+            fontCovers(phon, Font32) && _canvas.measureStringWidth(phon, Font32) <= max_w ? Font32 : Font24;
+        if (_canvas.measureStringWidth(phon, pf) <= max_w) _canvas.drawStringCentered(top_y + 118, phon, pf, true);
+    }
     _canvas.drawDottedHLine(top_x + 30, top_y + 166, cw - 60, 5, true);
 
     // 关机文字
