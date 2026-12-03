@@ -28,6 +28,9 @@
 #include "asr_client.h"
 #include <stdio.h>
 #include <esp_heap_caps.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static const char* TAG = "SPELL_MAIN";
 
@@ -113,6 +116,7 @@ static int newWordsFor(int unseen) {
 }
 
 static void lookupRender();  // 查单词页面, 见下方 "查单词" 一节
+static void lookupBootCheck();  // 开机时把外面记下的词查掉
 
 // 重新绘制并刷新屏幕
 static void updateDisplay(bool force_full_refresh = false) {
@@ -424,6 +428,7 @@ void setup() {
     s_usb_powered = s_pmic.isVbusPresent();
     updateDisplay(true);
     s_last_activity_ms = millis();
+    if (s_view_state != VIEW_ERROR) lookupBootCheck();
 
     Serial.println("=======================================================");
     Serial.println("  交互指南:");
@@ -553,6 +558,12 @@ static void handleMenuEvent(input_event_t evt) {
 // 查单词: 长按拨轮中键进入/退出; BOOT 录音 -> 阿里云百炼识别 -> 离线词典 (spell/dict) -> 可加入"查过的词"
 // ============================================================================
 #define LOOKUP_MAX_SECONDS 6
+#define LOOKUP_REVIEW_MAX 12
+struct LookupReview {
+    char heard[64];
+    int cand[DICT_MAX_CANDS];
+    int ncand;
+};
 enum LookupStage { LK_HOME, LK_LISTEN, LK_BUSY, LK_CANDS, LK_RESULT, LK_MSG };
 static struct {
     LookupStage stage = LK_HOME;
@@ -575,12 +586,17 @@ static struct {
     char status[64];
     bool result_actionable = false;
     bool deck_changed = false;
+    int pending = 0;          // TF 卡里等着回家查的录音个数
+    LookupReview review[LOOKUP_REVIEW_MAX];  // 回家查完拿不准、要她自己选的
+    int nreview = 0;
+    int review_pos = 0;
+    bool reviewing = false;
 } s_lk;
 
 static void lookupRender() {
     switch (s_lk.stage) {
         case LK_HOME:
-            s_ui->renderLookupHome(wifi_is_connected());
+            s_ui->renderLookupHome(wifi_is_connected(), s_lk.pending);
             break;
         case LK_LISTEN:
             s_ui->renderLookupListening(LOOKUP_MAX_SECONDS);
@@ -595,7 +611,11 @@ static void lookupRender() {
                 words[i] = s_lk.cand_entry[i].word;
                 hints[i] = s_lk.cand_hint[i];
             }
-            s_ui->renderLookupCandidates(s_lk.heard, words, hints, s_lk.ncand, s_lk.sel);
+            if (s_lk.reviewing)
+                s_ui->renderLookupCandidates(s_lk.heard, words, hints, s_lk.ncand, s_lk.sel, "外面记下的",
+                                             "上下拨 选择 · 中键 就是这个", "BOOT 都不是, 跳过");
+            else
+                s_ui->renderLookupCandidates(s_lk.heard, words, hints, s_lk.ncand, s_lk.sel);
             break;
         }
         case LK_RESULT:
@@ -625,7 +645,7 @@ static void lookupMsg(const char* title, const char* detail) {
 static bool lookupReadEntry(int i, DictEntry& e) {
     FILE* f = fopen(SPELL_ROOT_DIR "/dict/dict.dat", "rb");
     if (!f) return false;
-    char line[768];
+    char line[1024];
     bool ok = fseek(f, (long)dict_offset_at(s_lk.dict, i), SEEK_SET) == 0 && fgets(line, sizeof(line), f) != nullptr;
     fclose(f);
     return ok && dict_parse_line(line, e);
@@ -646,10 +666,318 @@ static bool lookupLoadDict() {
     return true;
 }
 
+// ---- 没网时先录音, 回家再查 ----
+// 录音存在 TF 卡 spell/userdata/pending/p0001_24000.pcm (16 位单声道, 文件名里是采样率)
+#define PENDING_DIR SPELL_ROOT_DIR "/userdata/pending"
+#define PENDING_MAX 40
+
+static int pendingList(char names[][24], int max) {
+    DIR* d = opendir(PENDING_DIR);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent* de;
+    while ((de = readdir(d)) != nullptr) {
+        const char* nm = de->d_name;
+        size_t l = strlen(nm);
+        if (nm[0] != 'p' || l < 6 || l >= 24 || strcmp(nm + l - 4, ".pcm") != 0) continue;
+        if (n < max) {
+            copy_utf8(names[n], 24, nm);
+            n++;
+        }
+    }
+    closedir(d);
+    // 按文件名排序 (编号就是先后)
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
+            char t[24];
+            memcpy(t, names[j], 24);
+            memcpy(names[j], names[j - 1], 24);
+            memcpy(names[j - 1], t, 24);
+        }
+    return n;
+}
+
+static int pendingCount() {
+    static char names[PENDING_MAX][24];
+    return pendingList(names, PENDING_MAX);
+}
+
+static bool pendingSave(const int16_t* pcm, size_t frames, uint32_t rate) {
+    static char names[PENDING_MAX][24];
+    int n = pendingList(names, PENDING_MAX);
+    if (n >= PENDING_MAX) return false;
+    int seq = 0;
+    for (int i = 0; i < n; i++) {
+        int s = atoi(names[i] + 1);
+        if (s > seq) seq = s;
+    }
+    mkdir(SPELL_ROOT_DIR "/userdata", 0775);
+    mkdir(PENDING_DIR, 0775);
+    char path[96];
+    snprintf(path, sizeof(path), PENDING_DIR "/p%04d_%u.pcm", seq + 1, (unsigned)rate);
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    size_t put = fwrite(pcm, sizeof(int16_t), frames, f);
+    fclose(f);
+    if (put != frames) {
+        unlink(path);
+        return false;
+    }
+    LOGI("LOOKUP", "没网, 录音存到 %s (%u 帧)", path, (unsigned)frames);
+    return true;
+}
+
+// ---- 录音与识别 ----
+enum RecResult { REC_OK, REC_ABORT, REC_SILENT, REC_NOMEM };
+
+// 录一段话, 返回单声道 PCM (调用者 free). 刷屏在录音前完成, 录音期间不刷屏 (避免丢音)
+static RecResult lookupRecord(int16_t** out, size_t* out_frames) {
+    const uint32_t rate = s_audio.sampleRate();
+    const size_t max_frames = (size_t)rate * LOOKUP_MAX_SECONDS;
+    int16_t* buf = (int16_t*)heap_caps_malloc(max_frames * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (!buf || !s_audio.isReady()) {
+        free(buf);
+        return REC_NOMEM;
+    }
+    s_lk.stage = LK_LISTEN;
+    updateDisplay(false);
+
+    s_audio.flushInput();
+    size_t frames = 0;
+    uint32_t t0 = millis();
+    bool aborted = false;
+    while (frames < max_frames) {
+        size_t want = max_frames - frames < 240 ? max_frames - frames : 240;
+        frames += s_audio.readStereo(buf + frames * 2, want, 100);
+        input_event_t ev = s_dial.poll();
+        if (ev == EVT_BOOT_CLICK && millis() - t0 > 400) break;
+        if (ev == EVT_DIAL_LONG_PRESS || ev == EVT_PWR_LONG_PRESS) {
+            aborted = true;
+            break;
+        }
+    }
+    s_last_activity_ms = millis();
+    LOGI("LOOKUP", "录音 %u 帧 (%.1f 秒)", (unsigned)frames, frames / (float)rate);
+    if (aborted) {
+        free(buf);
+        return REC_ABORT;
+    }
+    // 取能量大的那个声道, 就地写成单声道, 再把音量拉到合适
+    double el = 0, er = 0;
+    for (size_t i = 0; i < frames; i++) {
+        el += (double)buf[2 * i] * buf[2 * i];
+        er += (double)buf[2 * i + 1] * buf[2 * i + 1];
+    }
+    int ch = er > el ? 1 : 0;
+    int peak = 0;
+    for (size_t i = 0; i < frames; i++) {
+        buf[i] = buf[2 * i + ch];
+        int a = buf[i] < 0 ? -buf[i] : buf[i];
+        if (a > peak) peak = a;
+    }
+    if (peak < 200) {
+        free(buf);
+        return REC_SILENT;
+    }
+    float gain = 20000.0f / peak;
+    if (gain > 8.0f) gain = 8.0f;
+    if (gain > 1.0f)
+        for (size_t i = 0; i < frames; i++) buf[i] = (int16_t)(buf[i] * gain);
+    *out = buf;
+    *out_frames = frames;
+    return REC_OK;
+}
+
+enum AsrResult { ASR_FOUND, ASR_NET_FAIL, ASR_UNCLEAR, ASR_NOT_FOUND };
+
+// 识别并查词典: 结果在 s_lk.cand / ncand (词典下标), text 是听到的原文, q 是查询词
+static AsrResult lookupRecognize(const int16_t* pcm, size_t frames, uint32_t rate, char* text, size_t text_len,
+                                 char* q, size_t q_len, char* err, size_t err_len) {
+    s_lk.ncand = 0;
+    if (!asr_recognize(s_lk.cfg.asr_host, s_lk.cfg.api_key, pcm, frames, (int)rate, text, text_len, err, err_len))
+        return ASR_NET_FAIL;
+    if (!asr_to_query(text, q, q_len, &s_lk.dict)) return ASR_UNCLEAR;
+    s_lk.ncand = dict_suggest(s_lk.dict, q, s_lk.cand, DICT_MAX_CANDS);
+    return s_lk.ncand > 0 ? ASR_FOUND : ASR_NOT_FOUND;
+}
+
+// 把 s_lk.cand 读成候选列表 (词 + 提示)
+static int lookupLoadCands() {
+    int got = 0;
+    for (int i = 0; i < s_lk.ncand; i++) {
+        DictEntry& e = s_lk.cand_entry[got];
+        if (!lookupReadEntry(s_lk.cand[i], e)) continue;
+        if (e.lemma[0]) snprintf(s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), "→ %s 的变形", e.lemma);
+        else copy_utf8(s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), e.zh);
+        got++;
+    }
+    s_lk.ncand = got;
+    return got;
+}
+
+// 变形词换成原形 (went -> go)
+static void lookupResolveLemma(DictEntry& e) {
+    if (!e.lemma[0]) return;
+    int at = dict_find(s_lk.dict, e.lemma);
+    DictEntry base;
+    if (at >= 0 && lookupReadEntry(at, base) && !base.lemma[0]) e = base;
+}
+
+// 把词放进背单词: 已掌握的放回盒 1; 没学过的加进"查过的词"
+enum AddResult { ADD_FAIL, ADD_NEW, ADD_ALREADY_LIST, ADD_BACK_TO_BOX1, ADD_STUDYING };
+static AddResult lookupAddWord(const DictEntry& e) {
+    CardProgress p;
+    if (store_get(s_store, e.word, p)) {
+        if (p.box < LEITNER_MASTERED) return ADD_STUDYING;
+        p.box = 1;
+        p.due_day = s_today;
+        p.seen = true;
+        store_put(s_store, e.word, p);
+        writeStore();
+        LOGI("LOOKUP", "%s 已掌握 -> 放回盒 1", e.word);
+        return ADD_BACK_TO_BOX1;
+    }
+    char cat[8] = "";
+    LocalDateTime now;
+    if (rtc_read(now)) snprintf(cat, sizeof(cat), "%02d-%02d", now.month, now.day);
+    size_t len = 0;
+    char* old = sdcard_read_file(SPELL_ROOT_DIR "/decks/" LOOKUP_DECK_FILE, &len);
+    size_t cap = len + 2048;
+    char* out = (char*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    bool added = false;
+    size_t n = out ? lookup_deck_add(old, len, e, cat, out, cap, &added) : 0;
+    free(old);
+    AddResult r = ADD_FAIL;
+    if (n && (!added || sdcard_write_file(SPELL_ROOT_DIR "/decks/" LOOKUP_DECK_FILE, out, n))) {
+        s_deck_count = lookup_deck_ensure_listed(s_decks, s_deck_count, MAX_DECKS);
+        s_lk.deck_changed |= added;
+        r = added ? ADD_NEW : ADD_ALREADY_LIST;
+        LOGI("LOOKUP", "%s %s", e.word, added ? "已加入查过的词" : "已在查过的词里");
+    } else {
+        LOGE("LOOKUP", "写 decks/%s 失败", LOOKUP_DECK_FILE);
+    }
+    free(out);
+    return r;
+}
+
+// 结果页按中键
+static void lookupConfirmResult() {
+    if (!s_lk.result_actionable) return;
+    s_lk.result_actionable = false;
+    switch (lookupAddWord(s_lk.result)) {
+        case ADD_NEW: copy_utf8(s_lk.status, sizeof(s_lk.status), "已加入「查过的词」"); break;
+        case ADD_ALREADY_LIST: copy_utf8(s_lk.status, sizeof(s_lk.status), "已在「查过的词」里"); break;
+        case ADD_BACK_TO_BOX1: copy_utf8(s_lk.status, sizeof(s_lk.status), "已放回盒 1 · 今天复习"); break;
+        case ADD_STUDYING: copy_utf8(s_lk.status, sizeof(s_lk.status), "已在背单词里"); break;
+        default: copy_utf8(s_lk.status, sizeof(s_lk.status), "保存失败 · 请检查 TF 卡"); break;
+    }
+    updateDisplay(false);
+}
+
+// ---- 回家后: 把外面录下的一个个查掉 ----
+// 听得清的直接加进"查过的词"; 拿不准的留给她选 (review)
+static void lookupStartReview();
+
+static void lookupMsgSummary(int added, const char* added_words, int unclear, int left) {
+    char d[200];
+    size_t k = 0;
+    if (added > 0) k += snprintf(d + k, sizeof(d) - k, "加进「查过的词」%d 个:\n%s\n", added, added_words);
+    if (s_lk.nreview > 0) k += snprintf(d + k, sizeof(d) - k, "有 %d 个要你选一下 · 按中键\n", s_lk.nreview);
+    if (unclear > 0 && k < sizeof(d)) k += snprintf(d + k, sizeof(d) - k, "有 %d 个没听清, 已删掉\n", unclear);
+    if (left > 0 && k < sizeof(d)) snprintf(d + k, sizeof(d) - k, "网络断了, 还剩 %d 个下次再查", left);
+    lookupMsg("外面记下的词查好了", d);
+}
+
+// 返回 true 表示处理过 (屏幕已显示结果)
+static bool lookupProcessPending() {
+    static char names[PENDING_MAX][24];
+    int n = pendingList(names, PENDING_MAX);
+    if (n == 0 || !s_lk.cfg_ok || !wifi_is_connected()) return false;
+    char detail[64];
+    snprintf(detail, sizeof(detail), "共 %d 个, 每个几秒钟", n);
+    lookupBusy("正在查外面记下的词", detail);
+
+    int added = 0, unclear = 0, left = 0;
+    char added_words[120] = "";
+    s_lk.nreview = 0;
+    for (int i = 0; i < n; i++) {
+        char path[96];
+        snprintf(path, sizeof(path), PENDING_DIR "/%s", names[i]);
+        const char* us = strchr(names[i], '_');
+        uint32_t rate = us ? (uint32_t)atoi(us + 1) : 24000;
+        size_t bytes = 0;
+        char* raw = sdcard_read_file(path, &bytes);
+        if (!raw || bytes < 2 || rate < 8000) {
+            free(raw);
+            unlink(path);
+            continue;
+        }
+        char text[256], q[64], err[128];
+        AsrResult r = lookupRecognize((const int16_t*)raw, bytes / 2, rate, text, sizeof(text), q, sizeof(q), err,
+                                      sizeof(err));
+        free(raw);
+        s_last_activity_ms = millis();
+        if (r == ASR_NET_FAIL) {
+            left = n - i;
+            LOGW("LOOKUP", "回家查词: 识别失败 (%s), 剩 %d 个", err, left);
+            break;
+        }
+        unlink(path);
+        if (r != ASR_FOUND) {
+            unclear++;
+            continue;
+        }
+        DictEntry e;
+        bool exact = lookupReadEntry(s_lk.cand[0], e) && strcmp(e.word, q) == 0;
+        if (exact) {
+            lookupResolveLemma(e);
+            AddResult ar = lookupAddWord(e);
+            if (ar != ADD_FAIL) {
+                added++;
+                size_t l = strlen(added_words);
+                if (l + strlen(e.word) + 3 < sizeof(added_words))
+                    snprintf(added_words + l, sizeof(added_words) - l, "%s%s", l ? ", " : "", e.word);
+            }
+        } else if (s_lk.nreview < LOOKUP_REVIEW_MAX) {
+            LookupReview& rv = s_lk.review[s_lk.nreview++];
+            copy_utf8(rv.heard, sizeof(rv.heard), text);
+            rv.ncand = s_lk.ncand;
+            memcpy(rv.cand, s_lk.cand, sizeof(int) * s_lk.ncand);
+        }
+    }
+    s_lk.review_pos = 0;
+    lookupMsgSummary(added, added_words, unclear, left);
+    return true;
+}
+
+// 依次让她选拿不准的词
+static void lookupStartReview() {
+    if (s_lk.review_pos >= s_lk.nreview) {
+        s_lk.nreview = 0;
+        s_lk.reviewing = false;
+        lookupMsg("都处理好了", "BOOT 说一个新词\n长按中键 回去背单词");
+        return;
+    }
+    LookupReview& rv = s_lk.review[s_lk.review_pos];
+    s_lk.ncand = rv.ncand;
+    memcpy(s_lk.cand, rv.cand, sizeof(int) * rv.ncand);
+    if (lookupLoadCands() == 0) {
+        s_lk.review_pos++;
+        lookupStartReview();
+        return;
+    }
+    snprintf(s_lk.heard, sizeof(s_lk.heard), "(%d/%d) %s", s_lk.review_pos + 1, s_lk.nreview, rv.heard);
+    s_lk.sel = 0;
+    s_lk.reviewing = true;
+    s_lk.stage = LK_CANDS;
+    updateDisplay(false);
+}
+
 static void lookupEnter() {
     if (s_view_state != VIEW_LOOKUP) s_lk.return_state = s_view_state;
     s_view_state = VIEW_LOOKUP;
     s_lk.ncand = 0;
+    s_lk.reviewing = false;
     if (!s_lk.dict.data) {
         lookupBusy("正在打开词典", "第一次要几秒钟");
         if (!lookupLoadDict()) {
@@ -669,12 +997,35 @@ static void lookupEnter() {
         lookupBusy("正在连接 Wi-Fi", s_lk.cfg.wifi_ssid);
         wifi_connect(s_lk.cfg.wifi_ssid, s_lk.cfg.wifi_password, 15000);
     }
+    s_lk.pending = pendingCount();
+    if (lookupProcessPending()) {
+        s_lk.pending = pendingCount();
+        return;
+    }
     s_lk.stage = LK_HOME;
     updateDisplay(false);
 }
 
+// 开机时: 有外面记下的词, 而且连得上家里的 Wi-Fi, 就直接去查
+static void lookupBootCheck() {
+    if (pendingCount() == 0) return;
+    size_t len = 0;
+    char* txt = sdcard_read_file(LOOKUP_CONFIG_PATH, &len);
+    LookupConfig cfg;
+    bool ok = lookup_config_parse(txt, len, cfg);
+    free(txt);
+    if (!ok) return;
+    if (!wifi_connect(cfg.wifi_ssid, cfg.wifi_password, 10000)) {
+        wifi_off();
+        LOGI("LOOKUP", "开机: 有待查的词, 但没连上 Wi-Fi");
+        return;
+    }
+    lookupEnter();
+}
+
 static void lookupExit() {
     wifi_off();
+    s_lk.reviewing = false;
     if (s_lk.deck_changed) {
         s_lk.deck_changed = false;
         if (strcmp(s_settings.deck_id, LOOKUP_DECK_ID) == 0) switchDeck(LOOKUP_DECK_ID);  // 重新读入新加的词
@@ -693,9 +1044,9 @@ static void lookupOpenResult(int i) {
     DictEntry e = s_lk.cand_entry[i];
     s_lk.form_of[0] = '\0';
     if (e.lemma[0]) {
-        int at = dict_find(s_lk.dict, e.lemma);
-        DictEntry base;
-        if (at >= 0 && lookupReadEntry(at, base) && !base.lemma[0]) {
+        DictEntry base = e;
+        lookupResolveLemma(base);
+        if (!base.lemma[0]) {
             copy_utf8(s_lk.form_of, sizeof(s_lk.form_of), e.word);
             e = base;
         }
@@ -717,147 +1068,68 @@ static void lookupOpenResult(int i) {
     updateDisplay(false);
 }
 
-// 结果页按中键: 已掌握的放回盒 1; 没学过的加进"查过的词"
-static void lookupConfirmResult() {
-    if (!s_lk.result_actionable) return;
-    s_lk.result_actionable = false;
-    const DictEntry& e = s_lk.result;
-    CardProgress p;
-    if (store_get(s_store, e.word, p)) {
-        p.box = 1;
-        p.due_day = s_today;
-        p.seen = true;
-        store_put(s_store, e.word, p);
-        writeStore();
-        copy_utf8(s_lk.status, sizeof(s_lk.status), "已放回盒 1 · 今天复习");
-        LOGI("LOOKUP", "%s 已掌握 -> 放回盒 1", e.word);
-    } else {
-        char cat[8] = "";
-        LocalDateTime now;
-        if (rtc_read(now)) snprintf(cat, sizeof(cat), "%02d-%02d", now.month, now.day);
-        size_t len = 0;
-        char* old = sdcard_read_file(SPELL_ROOT_DIR "/decks/" LOOKUP_DECK_FILE, &len);
-        size_t cap = len + 2048;
-        char* out = (char*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-        bool added = false;
-        size_t n = out ? lookup_deck_add(old, len, e, cat, out, cap, &added) : 0;
-        free(old);
-        if (n && (!added || sdcard_write_file(SPELL_ROOT_DIR "/decks/" LOOKUP_DECK_FILE, out, n))) {
-            s_deck_count = lookup_deck_ensure_listed(s_decks, s_deck_count, MAX_DECKS);
-            s_lk.deck_changed |= added;
-            copy_utf8(s_lk.status, sizeof(s_lk.status), added ? "已加入「查过的词」" : "已在「查过的词」里");
-            LOGI("LOOKUP", "%s %s", e.word, added ? "已加入查过的词" : "已在查过的词里");
-        } else {
-            copy_utf8(s_lk.status, sizeof(s_lk.status), "保存失败 · 请检查 TF 卡");
-            LOGE("LOOKUP", "写 decks/%s 失败", LOOKUP_DECK_FILE);
-        }
-        free(out);
-    }
-    updateDisplay(false);
-}
-
-// 录音 -> 识别 -> 查词典
+// 录音 -> (有网) 识别 -> 查词典; (没网) 存起来回家再查
 static void lookupListen() {
     if (!s_lk.cfg_ok) {
         lookupEnter();
         return;
     }
+    s_lk.reviewing = false;
     if (!wifi_is_connected()) {
+        // 在外面: 只花几秒试一下, 连不上就先录下来
         lookupBusy("正在连接 Wi-Fi", s_lk.cfg.wifi_ssid);
-        if (!wifi_connect(s_lk.cfg.wifi_ssid, s_lk.cfg.wifi_password, 15000)) {
-            lookupMsg("Wi-Fi 没连上", "请检查 Wi-Fi 名称和密码\n(spell/config/lookup.txt)");
-            return;
-        }
+        wifi_connect(s_lk.cfg.wifi_ssid, s_lk.cfg.wifi_password, 5000);
     }
+    const bool online = wifi_is_connected();
     const uint32_t rate = s_audio.sampleRate();
-    const size_t max_frames = (size_t)rate * LOOKUP_MAX_SECONDS;
-    int16_t* buf = (int16_t*)heap_caps_malloc(max_frames * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    if (!buf || !s_audio.isReady()) {
-        free(buf);
-        lookupMsg("没法录音", "内存不足或音频芯片没有启动");
-        return;
-    }
-    s_lk.stage = LK_LISTEN;
-    updateDisplay(false);  // 刷屏在录音前完成, 录音期间不刷屏 (避免丢音)
-
-    s_audio.flushInput();
+    int16_t* buf = nullptr;
     size_t frames = 0;
-    uint32_t t0 = millis();
-    bool abort_lookup = false;
-    while (frames < max_frames) {
-        size_t want = max_frames - frames < 240 ? max_frames - frames : 240;
-        frames += s_audio.readStereo(buf + frames * 2, want, 100);
-        input_event_t ev = s_dial.poll();
-        if (ev == EVT_BOOT_CLICK && millis() - t0 > 400) break;
-        if (ev == EVT_DIAL_LONG_PRESS || ev == EVT_PWR_LONG_PRESS) {
-            abort_lookup = true;
-            break;
-        }
-    }
-    s_last_activity_ms = millis();
-    LOGI("LOOKUP", "录音 %u 帧 (%.1f 秒)", (unsigned)frames, frames / (float)rate);
-    if (abort_lookup) {
-        free(buf);
-        lookupExit();
-        return;
+    switch (lookupRecord(&buf, &frames)) {
+        case REC_ABORT: lookupExit(); return;
+        case REC_NOMEM: lookupMsg("没法录音", "内存不足或音频芯片没有启动"); return;
+        case REC_SILENT: lookupMsg("没听到声音", "请靠近机器, 按 BOOT 再说一次"); return;
+        case REC_OK: break;
     }
 
-    // 取能量大的那个声道, 就地写成单声道, 再把音量拉到合适
-    double el = 0, er = 0;
-    for (size_t i = 0; i < frames; i++) {
-        el += (double)buf[2 * i] * buf[2 * i];
-        er += (double)buf[2 * i + 1] * buf[2 * i + 1];
-    }
-    int ch = er > el ? 1 : 0;
-    int peak = 0;
-    for (size_t i = 0; i < frames; i++) {
-        buf[i] = buf[2 * i + ch];
-        int a = buf[i] < 0 ? -buf[i] : buf[i];
-        if (a > peak) peak = a;
-    }
-    if (peak < 200) {
+    if (!online) {
+        bool saved = pendingSave(buf, frames, rate);
         free(buf);
-        lookupMsg("没听到声音", "请靠近机器, 按 BOOT 再说一次");
+        s_lk.pending = pendingCount();
+        char d[200];
+        if (saved)
+            snprintf(d, sizeof(d), "现在没有网\n回家连上 Wi-Fi 后会自动帮你查\n已经记下 %d 个词", s_lk.pending);
+        else
+            snprintf(d, sizeof(d), "已经记了 %d 个, 存不下了\n回家查完再记", s_lk.pending);
+        lookupMsg(saved ? "已记下" : "记不下了", d);
         return;
     }
-    float gain = 20000.0f / peak;
-    if (gain > 8.0f) gain = 8.0f;
-    if (gain > 1.0f)
-        for (size_t i = 0; i < frames; i++) buf[i] = (int16_t)(buf[i] * gain);
 
     lookupBusy("识别中", "请稍等");
-    char text[256], err[128];
-    bool ok = asr_recognize(s_lk.cfg.asr_host, s_lk.cfg.api_key, buf, frames, (int)rate, text, sizeof(text), err,
-                            sizeof(err));
-    free(buf);
-    s_last_activity_ms = millis();
-    if (!ok) {
-        lookupMsg("识别失败", err);
+    char text[256], q[64], err[128];
+    AsrResult r = lookupRecognize(buf, frames, rate, text, sizeof(text), q, sizeof(q), err, sizeof(err));
+    if (r == ASR_NET_FAIL) {
+        // 网络不好: 也存起来, 回头再查
+        bool saved = pendingSave(buf, frames, rate);
+        free(buf);
+        char d[200];
+        snprintf(d, sizeof(d), "%s\n%s", err, saved ? "已经先记下, 下次有网时自动再查" : "");
+        lookupMsg("识别失败", d);
         return;
     }
-    char q[64];
-    if (!asr_to_query(text, q, sizeof(q), &s_lk.dict)) {
+    free(buf);
+    s_last_activity_ms = millis();
+    if (r == ASR_UNCLEAR) {
         lookupMsg("没听清", "再按一下 BOOT 说一次\n不会读的词, 可以一个一个念字母\nW - O - N - D - E - R");
         return;
     }
-    copy_utf8(s_lk.heard, sizeof(s_lk.heard), text);
-    s_lk.ncand = dict_suggest(s_lk.dict, q, s_lk.cand, DICT_MAX_CANDS);
-    if (s_lk.ncand == 0) {
+    if (r == ASR_NOT_FOUND) {
         char d[200];
         snprintf(d, sizeof(d), "听到: %s\n可以再说一次, 或者念字母", text);
         lookupMsg("没找到这个词", d);
         return;
     }
-    int got = 0;
-    for (int i = 0; i < s_lk.ncand; i++) {
-        DictEntry& e = s_lk.cand_entry[got];
-        if (!lookupReadEntry(s_lk.cand[i], e)) continue;
-        if (e.lemma[0]) snprintf(s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), "→ %s 的变形", e.lemma);
-        else copy_utf8(s_lk.cand_hint[got], sizeof(s_lk.cand_hint[got]), e.zh);
-        got++;
-    }
-    s_lk.ncand = got;
-    if (got == 0) {
+    copy_utf8(s_lk.heard, sizeof(s_lk.heard), text);
+    if (lookupLoadCands() == 0) {
         lookupMsg("词典读取失败", "请检查 TF 卡里的 spell/dict 文件夹");
         return;
     }
@@ -873,6 +1145,27 @@ static void lookupListen() {
 static void lookupHandle(input_event_t evt) {
     if (evt == EVT_DIAL_LONG_PRESS) {
         lookupExit();
+        return;
+    }
+    // 回家选词时: 中键 = 就是这个 (直接加进背单词), BOOT = 都不是, 跳过
+    if (s_lk.reviewing && s_lk.stage == LK_CANDS) {
+        if (evt == EVT_DIAL_UP) s_lk.sel = (s_lk.sel + s_lk.ncand - 1) % s_lk.ncand;
+        else if (evt == EVT_DIAL_DOWN) s_lk.sel = (s_lk.sel + 1) % s_lk.ncand;
+        else if (evt == EVT_DIAL_CONFIRM || evt == EVT_BOOT_CLICK) {
+            if (evt == EVT_DIAL_CONFIRM) {
+                DictEntry e = s_lk.cand_entry[s_lk.sel];
+                lookupResolveLemma(e);
+                lookupAddWord(e);
+            }
+            s_lk.review_pos++;
+            lookupStartReview();
+            return;
+        } else return;
+        updateDisplay(false);
+        return;
+    }
+    if (s_lk.stage == LK_MSG && s_lk.nreview > 0 && s_lk.review_pos < s_lk.nreview && evt == EVT_DIAL_CONFIRM) {
+        lookupStartReview();
         return;
     }
     if (evt == EVT_BOOT_CLICK) {
@@ -895,7 +1188,6 @@ static void lookupHandle(input_event_t evt) {
         }
     }
 }
-
 // 电源键长按关机: 全刷关机页 (断电后画面保留) -> 屏幕休眠 -> AXP2101 软关机
 static void powerOffDevice() {
     if (s_view_state == VIEW_MENU_MODAL) applyMenuSettings();
