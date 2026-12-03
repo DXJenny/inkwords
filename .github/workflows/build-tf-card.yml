@@ -6,6 +6,7 @@ on:
       - "decks_src/**"
       - ".github/workflows/build-tf-card.yml"
       - "tools/build_dict.py"
+      - "tools/build_examples.py"
       - "tools/lookup.example.txt"
 jobs:
   card:
@@ -17,7 +18,7 @@ jobs:
           python-version: "3.11"
       - name: Install tools
         run: |
-          pip install edge-tts
+          pip install edge-tts nltk opencc-python-reimplemented && python -m nltk.downloader wordnet
           which ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Build spell folder with audio
         run: |
@@ -54,7 +55,15 @@ jobs:
       - name: Build offline dictionary (ECDICT) and config example
         run: |
           git clone -q --depth 1 https://github.com/skywind3000/ECDICT.git /tmp/ecdict
-          python tools/build_dict.py /tmp/ecdict/ecdict.csv dist/spell/dict
+          # 例句: Tatoeba 英中句对 (CC-BY 2.0 FR)
+          mkdir -p /tmp/tatoeba && cd /tmp/tatoeba
+          curl -sSfL -o sentences.tar.bz2 https://downloads.tatoeba.org/exports/sentences.tar.bz2
+          curl -sSfL -o links.tar.bz2 https://downloads.tatoeba.org/exports/links.tar.bz2
+          tar xjf sentences.tar.bz2 && tar xjf links.tar.bz2 && ls -l
+          cd "$GITHUB_WORKSPACE"
+          python tools/build_examples.py tatoeba /tmp/examples.tsv /tmp/tatoeba/sentences.csv /tmp/tatoeba/links.csv /tmp/ecdict/ecdict.csv
+          grep -P "^(go|help|wonder|island|borrow|apple|run)\t" /tmp/examples.tsv || true
+          python tools/build_dict.py /tmp/ecdict/ecdict.csv dist/spell/dict /tmp/examples.tsv
           mkdir -p dist/spell/config
           cp tools/lookup.example.txt dist/spell/config/lookup.example.txt
           ls -l dist/spell/dict dist/spell/config
