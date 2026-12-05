@@ -1283,6 +1283,7 @@ static bool lookupProcessPending() {
     lookupBusy("在查外面记下的词", detail);
 
     int left = 0;
+    char last_err[128] = "";
     s_lk.nreview = 0;
     s_lk.review_pos = 0;
     s_lk.nadded = 0;
@@ -1307,6 +1308,7 @@ static bool lookupProcessPending() {
         s_last_activity_ms = millis();
         if (r == ASR_NET_FAIL) {
             left = n - i;
+            copy_utf8(last_err, sizeof(last_err), err);
             LOGW("LOOKUP", "回家查词: 识别失败 (%s), 剩 %d 个", err, left);
             break;
         }
@@ -1341,7 +1343,7 @@ static bool lookupProcessPending() {
         char d[160];
         size_t k = 0;
         if (s_lk.unclear) k += snprintf(d + k, sizeof(d) - k, "%d 个没听清，已经删掉了\n", s_lk.unclear);
-        if (left) snprintf(d + k, sizeof(d) - k, "网络断了，还剩 %d 个下次再查", left);
+        if (left) snprintf(d + k, sizeof(d) - k, "%s\n还剩 %d 个，下次再查", last_err, left);
         lookupMsg("外面记下的词", d, "发音键 查新词");
         return true;
     }
