@@ -1,6 +1,8 @@
 #include "asr_client.h"
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <esp_heap_caps.h>
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
 #include <esp_random.h>
@@ -35,6 +37,7 @@ struct AsrState {
     char text[256] = "";
     char partial[256] = "";
     char err[128] = "";
+    int disconnects = 0;
 };
 AsrState* g_st = nullptr;
 
@@ -45,8 +48,13 @@ void onEvent(WStype_t type, uint8_t* payload, size_t length) {
             g_st->connected = true;
             break;
         case WStype_DISCONNECTED:
-            g_st->closed = true;
-            if (!g_st->connected && !g_st->err[0]) snprintf(g_st->err, sizeof(g_st->err), "连不上识别服务");
+            g_st->disconnects++;
+            // 还没连上时的断开: 库会按 setReconnectInterval 再试, 不算结束
+            if (g_st->connected) g_st->closed = true;
+            break;
+        case WStype_ERROR:
+            if (!g_st->err[0])
+                snprintf(g_st->err, sizeof(g_st->err), "连接出错: %.*s", (int)(length > 80 ? 80 : length), (const char*)payload);
             break;
         case WStype_TEXT: {
             JsonDocument doc;
@@ -104,6 +112,17 @@ bool asr_recognize(const char* host, const char* api_key, const int16_t* pcm, si
         snprintf(err, err_len, "Wi-Fi 没连上");
         return false;
     }
+    // 诊断信息: 域名解析 + 内部内存 (TLS 握手要几十 KB 的连续内部内存)
+    IPAddress ip;
+    if (!WiFi.hostByName(host, ip)) {
+        snprintf(err, err_len, "找不到 %s (域名解析失败)", host);
+        Serial.printf("[ASR] DNS 失败: %s\n", host);
+        return false;
+    }
+    Serial.printf("[ASR] %s -> %s, 内部内存 最大块 %u KB / 共 %u KB\n", host, ip.toString().c_str(),
+                  (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
+                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+    WiFi.setSleep(false);  // 识别期间关掉 Wi-Fi 省电模式, 收发更稳
     AsrState st;
     g_st = &st;
     WebSocketsClient ws;
@@ -111,10 +130,11 @@ bool asr_recognize(const char* host, const char* api_key, const int16_t* pcm, si
     snprintf(headers, sizeof(headers), "Authorization: bearer %s", api_key);
     ws.setExtraHeaders(headers);
     ws.onEvent(onEvent);
-    ws.setReconnectInterval(60000);  // 本次任务内不自动重连
+    ws.setReconnectInterval(1500);  // 第一次没连上时 1.5 秒后再试
     ws.beginSSL(host, 443, "/api-ws/v1/inference/", "", "");  // TODO: 换成校验证书
 
-    bool ok = pump_until(ws, [&] { return st.connected; }, 8000);
+    bool ok = pump_until(ws, [&] { return st.connected; }, 15000);
+    Serial.printf("[ASR] WebSocket %s (断开 %d 次)\n", ok ? "已连接" : "没连上", st.disconnects);
     char task_id[40];
     make_uuid(task_id);
     if (ok) {
@@ -149,6 +169,21 @@ bool asr_recognize(const char* host, const char* api_key, const int16_t* pcm, si
     }
     ws.disconnect();
     g_st = nullptr;
+    WiFi.setSleep(true);
+
+    if (!st.connected && !st.err[0]) {
+        // 再单独做一次 TLS 连接, 看具体卡在哪一步
+        WiFiClientSecure c;
+        c.setInsecure();
+        c.setTimeout(8);
+        bool tls = c.connect(host, 443);
+        char tls_err[80] = "";
+        if (!tls) c.lastError(tls_err, sizeof(tls_err));
+        c.stop();
+        Serial.printf("[ASR] TLS 诊断: %s %s\n", tls ? "能连上" : "连不上", tls_err);
+        if (tls) snprintf(st.err, sizeof(st.err), "服务器拒绝了连接 (握手失败)");
+        else snprintf(st.err, sizeof(st.err), "加密连接失败: %s", tls_err[0] ? tls_err : "超时");
+    }
 
     if (!st.text[0] && st.partial[0]) snprintf(st.text, sizeof(st.text), "%s", st.partial);
     snprintf(text, text_len, "%s", st.text);
