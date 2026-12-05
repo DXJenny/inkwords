@@ -126,8 +126,9 @@ bool asr_recognize(const char* host, const char* api_key, const int16_t* pcm, si
     AsrState st;
     g_st = &st;
     WebSocketsClient ws;
-    char headers[160];
+    static char headers[600];  // Key 可能有几百个字符
     snprintf(headers, sizeof(headers), "Authorization: bearer %s", api_key);
+    Serial.printf("[ASR] API Key 长度 %u\n", (unsigned)strlen(api_key));
     ws.setExtraHeaders(headers);
     ws.onEvent(onEvent);
     ws.setReconnectInterval(1500);  // 第一次没连上时 1.5 秒后再试
