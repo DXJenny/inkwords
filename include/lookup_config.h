@@ -18,7 +18,7 @@
 struct LookupConfig {
     char wifi_ssid[33];
     char wifi_password[65];
-    char api_key[96];
+    char api_key[512];  // 新版百炼的 Key 很长 (几百个字符), 不只是 sk- 开头的短 Key
     char asr_host[96];
 };
 
