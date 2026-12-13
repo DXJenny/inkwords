@@ -2,7 +2,7 @@
  "id": "lianxi",
  "name": "来自练习",
  "sub": "107 个词, 来自练习记录",
- "count": 217,
+ "count": 222,
  "cards": [
   {
    "key": "lianxi-0",
@@ -2603,6 +2603,66 @@
    "cat": "12-13",
    "audio": "dish.mp3",
    "tts": "dish"
+  },
+  {
+   "key": "lianxi-217",
+   "en": "beer",
+   "ipa": "/bɪr/",
+   "zh": "n. 啤酒（两个 e 像两个酒杯；别和 bear 熊混）",
+   "def": "a cold alcoholic drink made from grain",
+   "ex": "My dad drinks a beer after work.",
+   "ex_blank": "My dad drinks a ____ after work.",
+   "cat": "12-13",
+   "audio": "beer.mp3",
+   "tts": "beer"
+  },
+  {
+   "key": "lianxi-218",
+   "en": "bear",
+   "ipa": "/ber/",
+   "zh": "n. 熊；v. 忍受（can't bear；bore/borne）",
+   "def": "a big wild animal with thick fur; to accept something bad",
+   "ex": "I can't bear the noise any more.",
+   "ex_blank": "I can't ____ the noise any more.",
+   "cat": "12-13",
+   "audio": "bear.mp3",
+   "tts": "bear"
+  },
+  {
+   "key": "lianxi-219",
+   "en": "before",
+   "ipa": "/bɪˈfɔːr/",
+   "zh": "prep. 在……之前（反义 after）；adv. 以前",
+   "def": "earlier than; at an earlier time",
+   "ex": "I have seen this film before.",
+   "ex_blank": "I have seen this film ____.",
+   "cat": "12-13",
+   "audio": "before.mp3",
+   "tts": "before"
+  },
+  {
+   "key": "lianxi-220",
+   "en": "break",
+   "ipa": "/breɪk/",
+   "zh": "v. 打破；违反；n. 休息（take a break；broke/broken）",
+   "def": "to make something go into pieces; a short rest",
+   "ex": "Let's take a break.",
+   "ex_blank": "Let's take a ____.",
+   "cat": "12-13",
+   "audio": "break.mp3",
+   "tts": "break"
+  },
+  {
+   "key": "lianxi-221",
+   "en": "break down / up / out / in",
+   "ipa": "/breɪk daʊn/",
+   "zh": "坏了 / 分手、解散 / 爆发 / 闯入、打断",
+   "def": "stop working / end a relationship / start suddenly / enter by force",
+   "ex": "Our car broke down on the way home.",
+   "ex_blank": "Our car ____ on the way home.",
+   "cat": "12-13",
+   "audio": "break_down_up_out_in.mp3",
+   "tts": "break down, break up, break out, break in"
   }
  ]
 }
