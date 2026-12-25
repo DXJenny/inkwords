@@ -1,6 +1,7 @@
 #ifndef FLASHCARD_UI_H
 #define FLASHCARD_UI_H
 
+#include <stdio.h>
 #include "canvas_480x800.h"
 #include "spell_types.h"
 #include "settings_menu.h"
@@ -23,6 +24,24 @@ struct DonePageInfo {
     int         today_wd;     // 今天星期几: 0 = 周一; -1 表示时钟无效 (不画本周打卡)
     int         week_days;    // 本周背了几天
     const char* streak_note;  // 右侧小字, 如 "再坚持 2 天到 30 天" (可为空)
+    int         seen;           // 已经认识 (学过) 的词数
+    int         total;          // 词库总词数
+    int         promoted_today; // 今天升了盒的词数
+    int         mastered_today; // 今天升到 "掌握" 的词数
+    bool        more_new;       // 还有没学过的词: "再学 5 个"; 没有了: "再背 5 个" (提前复习)
+};
+
+// 结束页往下翻的 "我的进度" 页
+struct ProgressPageInfo {
+    int         seen, total, mastered;
+    int         reviewed_today;    // 今天过了几个词 (不算重来)
+    int         promoted_today;
+    int         relearn_total;     // 今天没记住的词数
+    int         relearn_fixed;     // 其中重来后想起来的
+    const char* conquered[4];      // 以前没记住、今天一次就记住的词 (最多 4 个)
+    int         n_conquered;
+    struct Cat { const char* name; int seen, total; } cats[5];  // 每一批词 (按分类), 最近的在前
+    int         n_cats;
 };
 
 // 开机问候
@@ -57,6 +76,24 @@ public:
 
     // RTC 未对时: 页面底部提示在设置里设时间
     void setClockWarning(bool on) { _clock_warning = on; }
+
+    // 当天没记住、重来的第几次 (0 = 正常的一张); 卡片左上角显示 "再来一次"
+    void setRepeat(int n) { _repeat = n; }
+
+    // 毕业考: 第 6 盒到期的词, 正面改成 "看中文 + 例句填空, 想英文", 左上角标 "毕业考"
+    void setExam(bool on) { _exam = on; }
+
+    // "再练今天的": 只练不评分, 左上角标 "练习"
+    void setPractice(bool on) { _practice = on; }
+
+    // 设置页光标在 "每日新词" 时, 列表下方显示的两行预测 (空串不显示)
+    void setMenuForecast(const char* line1, const char* line2) {
+        snprintf(_fc1, sizeof(_fc1), "%s", line1 ? line1 : "");
+        snprintf(_fc2, sizeof(_fc2), "%s", line2 ? line2 : "");
+    }
+
+    // 结束页往下翻: 我的进度
+    void renderProgress(const ProgressPageInfo& info);
 
     // ---- 背单词 ----
     void renderFront(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards);
@@ -100,6 +137,11 @@ private:
     review_dir_t   _dir;
     char           _deck_label[20];
     bool           _clock_warning;
+    int _repeat = 0;
+    bool _exam = false;
+    bool _practice = false;
+    char _fc1[96] = "";
+    char _fc2[96] = "";
 
     // 底部按键栏: 三格对应拨轮 上 / 按 / 下; left 以 "@" 开头时在前面画小喇叭 (发音键)
     void drawKeyBar(const char* left, const char* mid, const char* right);

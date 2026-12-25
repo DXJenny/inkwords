@@ -11,6 +11,7 @@
  *    wifi_password=WiFi密码
  *    api_key=阿里云百炼的 API Key (sk-...)
  *    asr_host=dashscope.aliyuncs.com   (可选)
+ *    utc_offset=8                       (可选, 联网对时用的时区, 默认北京时间 +8)
  */
 
 #define LOOKUP_CONFIG_PATH "/sdcard/spell/config/lookup.txt"
@@ -20,6 +21,7 @@ struct LookupConfig {
     char wifi_password[65];
     char api_key[512];  // 新版百炼的 Key 很长 (几百个字符), 不只是 sk- 开头的短 Key
     char asr_host[96];
+    int utc_offset;     // 小时, 默认 8 (北京时间)
 };
 
 // 解析配置文本; 缺 wifi_ssid 或 api_key 时返回 false (其余字段照样填)

@@ -30,7 +30,8 @@ typedef enum {
     VIEW_DONE_STATE = 3,    // 今日复习完成页
     VIEW_ERROR      = 4,    // 错误页 (无 TF 卡 / 词库读取失败)
     VIEW_LOOKUP     = 5,    // 查单词 (语音识别 + 离线词典)
-    VIEW_MILESTONE  = 6     // 累计天数里程碑 (7 天 / 30 天 ...), 按中键进完成页
+    VIEW_MILESTONE  = 6,    // 累计天数里程碑 (7 天 / 30 天 ...), 按中键进完成页
+    VIEW_PROGRESS   = 7     // 完成页往下翻: 我的进度
 } ui_view_state_t;
 
 // 按键动作事件
@@ -72,6 +73,7 @@ struct CardProgress {
     uint8_t  box;           // 当前所在 Leitner 盒子 (1 ~ 5)
     int32_t  due_day;       // 到期学习日 (见 study_day.h, 以凌晨 4 点为界)
     bool     seen;          // 是否已学习过
+    uint8_t  lapses;        // 学过以后没记住的次数 ("终于记住了" 用)
 };
 
 // 用户全局设置: deck_id/cat_filter 来自 TF 卡 userdata/settings.json, 其余存 NVS

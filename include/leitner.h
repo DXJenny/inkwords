@@ -29,6 +29,7 @@ struct WordProgress {
     char    word[48];   // 去首尾空格、转小写
     uint8_t box;
     int32_t due_day;
+    uint8_t lapses;
 };
 
 // 全局进度表: items 由调用方分配 capacity 个
@@ -65,7 +66,9 @@ int study_unique_words(const Deck& deck, int* idx, int n);
 bool study_roll_day(StudyState& state, int32_t today);
 
 // 评分: 更新盒子与到期日; 第一次评分的卡计入当日新词
-void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& state);
+// peeked: 看过答案才评的。第 6 盒是毕业考: 不看答案记住了才 "已掌握";
+// 看了答案记住了 -> 留在第 6 盒, 7 天后再考; 没记住 -> 退回第 3 盒
+void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& state, bool peeked = false);
 
 // 今天的队列: candidates (已按分类筛好的卡片下标) 中所有到期的已学卡 + 按顺序取的新词
 // (最多 new_per_day - new_today 个, NEW_PER_DAY_UNLIMITED 不限), 再打乱。返回张数
@@ -80,5 +83,14 @@ void study_count_boxes(const CardProgress* progress, const int* candidates, int 
 
 // "再过一遍全部词": candidates 全部打乱
 int study_build_all(const int* candidates, int n, uint32_t seed, int* out);
+
+// 设置页的预测: 按每天 new_per_day 个新词 (0 = 不限), 第一次答对率 pass_rate,
+// 估计几天见完全部新词, 以及接下来 30 天平均每天要过几张卡 (含当天重来)
+struct StudyForecast {
+    int   days_to_all_seen;  // 0 表示已经没有新词
+    float cards_per_day;
+};
+StudyForecast study_forecast(const CardProgress* progress, const int* candidates, int n, int32_t today,
+                             int new_per_day, float pass_rate);
 
 #endif // LEITNER_H
