@@ -27,11 +27,13 @@
 #include "lookup_deck.h"
 #include "asr_client.h"
 #include "study_log.h"
+#include "study_day.h"
 #include <stdio.h>
 #include <esp_heap_caps.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 static const char* TAG = "SPELL_MAIN";
 
@@ -49,6 +51,26 @@ static int s_cand_count = 0;
 static int* s_queue = nullptr;               // 本轮要过的卡片下标 (到期 + 新词, 或"再过一遍全部")
 static int s_total = 0;                      // 本轮张数
 static int s_current_index = 0;              // s_queue 中的位置
+static int s_queue_cap = 0;                  // s_queue / s_qrep 的容量 (错的词会插回队列, 比卡片数大)
+static uint8_t* s_qrep = nullptr;            // 与 s_queue 对应: 0 = 今天第一次见, n = 没记住后的第 n 次重来
+static uint8_t* s_retry = nullptr;           // 按卡片下标: 今天已重来几次
+#define RELEARN_GAP 5                         // 没记住的词隔几张再出现
+#define RELEARN_MAX 3                         // 一个词一天最多重来几次
+#define AUTO_OFF_MS (10UL * 60UL * 1000UL)    // 用电池时 10 分钟没操作自动关机
+#define MORE_WORDS 5                          // 完成页 "再学 5 个"
+#define FORECAST_PASS_RATE 0.7f               // 设置页预测用的第一次答对率 (按日志约 70%)
+#define FORECAST_SEC_PER_CARD 12              // 预测用: 平均一张卡几秒
+static bool s_practice = false;              // "再练今天的": 只练不评分
+
+// 今天的收获 (完成页 / 我的进度页用), 存在 userdata/today.txt, 关机再开同一天还在
+struct TodayStats {
+    int32_t day;
+    int     reviewed, promoted, mastered, relearn_total, relearn_fixed;
+    char    conquered[4][48];
+    int     n_conquered;
+};
+static TodayStats s_ts = {};
+#define TODAY_STATS_PATH SPELL_ROOT_DIR "/userdata/today.txt"
 static char s_last_en[48] = "";              // 最后评过分的单词, 关机页显示
 static char s_last_ipa[48] = "";
 static uint8_t s_last_box = 0;
@@ -127,8 +149,12 @@ static int newWordsFor(int unseen) {
 
 static void lookupRender();  // 查单词页面, 见下方 "查单词" 一节
 static void lookupBootCheck();  // 开机时把外面记下的词查掉
+static void bootClockSync();    // 开机时钟无效时联网对时
+static bool syncClockFromNetwork(int utc_offset);  // 连上 Wi-Fi 后联网对时
 static void renderDonePage(const int* box_counts);
 static void renderMilestonePage();
+static void renderProgressPage();
+static void updateMenuForecast();
 static void enterDoneState(bool allow_milestone);
 
 // 重新绘制并刷新屏幕
@@ -148,6 +174,12 @@ static void updateDisplay(bool force_full_refresh = false) {
     if (s_current_index < 0) s_current_index = 0;
     if (s_current_index >= s_total) s_current_index = s_total - 1;
 
+    const bool on_card = s_total && (s_view_state == VIEW_CARD_FRONT || s_view_state == VIEW_CARD_BACK);
+    const int rep_n = (s_qrep && on_card) ? s_qrep[s_current_index] : 0;
+    s_ui->setRepeat(rep_n);
+    s_ui->setPractice(on_card && s_practice);
+    s_ui->setExam(on_card && !s_practice && rep_n == 0 && currentProgress().box == LEITNER_BOX_COUNT &&
+                  currentProgress().seen);
     if (s_view_state == VIEW_ERROR) {
         s_ui->renderError(s_error_title, s_error_detail);
     } else if (s_view_state == VIEW_CARD_FRONT) {
@@ -158,7 +190,10 @@ static void updateDisplay(bool force_full_refresh = false) {
         renderDonePage(box_counts);
     } else if (s_view_state == VIEW_MILESTONE) {
         renderMilestonePage();
+    } else if (s_view_state == VIEW_PROGRESS) {
+        renderProgressPage();
     } else if (s_view_state == VIEW_MENU_MODAL) {
+        updateMenuForecast();
         s_ui->renderMenu(s_menu);
     } else if (s_view_state == VIEW_LOOKUP) {
         lookupRender();
@@ -200,6 +235,78 @@ static void rebuildQueue(bool review_all) {
                          : study_build_queue(s_progress, s_candidates, s_cand_count, s_today,
                                              s_settings.new_per_day, s_state, seed, s_queue);
     s_current_index = 0;
+    s_practice = false;
+    if (s_qrep) memset(s_qrep, 0, s_queue_cap);
+    if (s_retry) memset(s_retry, 0, s_deck.count);
+}
+
+// 没记住: 隔 RELEARN_GAP 张再出现一次 (只是当天补练, 不改盒子); 一天最多 RELEARN_MAX 次
+static void scheduleRetry(int card) {
+    if (!s_qrep || !s_retry || s_total >= s_queue_cap) return;
+    if ((s_retry[card] & 0x7F) >= RELEARN_MAX) {
+        LOGI("REV", "%s 今天已重来 %d 次, 明天再见", s_deck.cards[card].en, RELEARN_MAX);
+        return;
+    }
+    int pos = s_current_index + 1 + RELEARN_GAP;
+    if (pos > s_total) pos = s_total;
+    memmove(s_queue + pos + 1, s_queue + pos, (s_total - pos) * sizeof(int));
+    memmove(s_qrep + pos + 1, s_qrep + pos, s_total - pos);
+    s_queue[pos] = card;
+    s_retry[card] = (s_retry[card] & 0x80) | ((s_retry[card] & 0x7F) + 1);
+    s_qrep[pos] = s_retry[card] & 0x7F;
+    s_total++;
+}
+
+// ---- 今天的收获 ----
+static void saveTodayStats() {
+    char buf[320];
+    int n = snprintf(buf, sizeof(buf), "%ld %d %d %d %d %d\n", (long)s_ts.day, s_ts.reviewed, s_ts.promoted,
+                     s_ts.mastered, s_ts.relearn_total, s_ts.relearn_fixed);
+    for (int i = 0; i < s_ts.n_conquered && n < (int)sizeof(buf) - 50; i++)
+        n += snprintf(buf + n, sizeof(buf) - n, "%s\n", s_ts.conquered[i]);
+    if (!sdcard_write_file(TODAY_STATS_PATH, buf, n)) LOGE("DECK", "%s 写入失败", TODAY_STATS_PATH);
+}
+
+static void loadTodayStats() {
+    memset(&s_ts, 0, sizeof(s_ts));
+    size_t len = 0;
+    char* txt = sdcard_read_file(TODAY_STATS_PATH, &len);
+    if (!txt) return;
+    long day = 0;
+    int off = 0;
+    if (sscanf(txt, "%ld %d %d %d %d %d%n", &day, &s_ts.reviewed, &s_ts.promoted, &s_ts.mastered,
+               &s_ts.relearn_total, &s_ts.relearn_fixed, &off) == 6 && day == s_today) {
+        s_ts.day = (int32_t)day;
+        char* line = strtok(txt + off, "\r\n");
+        while (line && s_ts.n_conquered < 4) {
+            if (*line) snprintf(s_ts.conquered[s_ts.n_conquered++], 48, "%s", line);
+            line = strtok(nullptr, "\r\n");
+        }
+    } else {
+        memset(&s_ts, 0, sizeof(s_ts));
+    }
+    free(txt);
+}
+
+static void todayStatsTouch() {
+    if (s_ts.day != s_today) {
+        memset(&s_ts, 0, sizeof(s_ts));
+        s_ts.day = s_today;
+    }
+}
+
+// 当天学过的词: 到期日正好是 "今天 + 这一盒的间隔" (今天评过分才会这样)
+static bool gradedToday(const CardProgress& p) {
+    return p.seen && p.box >= 1 && p.box <= LEITNER_BOX_COUNT && p.due_day == s_today + LEITNER_BOX_DAYS[p.box];
+}
+
+// 开始一小轮 (再练今天的 / 再学 5 个): 用给定的卡片列表
+static void startMiniRound(int n, bool practice) {
+    s_total = n;
+    s_current_index = 0;
+    s_practice = practice;
+    if (s_qrep) memset(s_qrep, 0, s_queue_cap);
+    if (s_retry) memset(s_retry, 0, s_deck.count);
 }
 
 // 当前卡评分后记入全局进度表并整份写回 TF 卡, 返回耗时 ms
@@ -275,11 +382,16 @@ static bool loadDeckAt(int idx, const char** title, char* detail, size_t detail_
         }
     }
     int* cand = (int*)heap_caps_malloc(deck.count * sizeof(int), MALLOC_CAP_SPIRAM);
-    int* queue = (int*)heap_caps_malloc(deck.count * sizeof(int), MALLOC_CAP_SPIRAM);
+    const int qcap = deck.count * (RELEARN_MAX + 1) + 8;
+    int* queue = (int*)heap_caps_malloc(qcap * sizeof(int), MALLOC_CAP_SPIRAM);
+    uint8_t* qrep = (uint8_t*)heap_caps_calloc(qcap, 1, MALLOC_CAP_SPIRAM);
+    uint8_t* retry = (uint8_t*)heap_caps_calloc(deck.count + 1, 1, MALLOC_CAP_SPIRAM);
     CardProgress* progress = (CardProgress*)heap_caps_calloc(deck.count, sizeof(CardProgress), MALLOC_CAP_SPIRAM);
-    if (!cand || !queue || !progress) {
+    if (!cand || !queue || !progress || !qrep || !retry) {
         free(cand);
         free(queue);
+        free(qrep);
+        free(retry);
         free(progress);
         deck_free(deck);
         snprintf(detail, detail_len, "内存不足");
@@ -293,10 +405,15 @@ static bool loadDeckAt(int idx, const char** title, char* detail, size_t detail_
     deck_free(s_deck);
     free(s_candidates);
     free(s_queue);
+    free(s_qrep);
+    free(s_retry);
     free(s_progress);
     s_deck = deck;
     s_candidates = cand;
     s_queue = queue;
+    s_qrep = qrep;
+    s_retry = retry;
+    s_queue_cap = qcap;
     s_progress = progress;
     int filtered = deck_filter(s_deck, s_settings.cat_filter, s_candidates);
     if (filtered == s_deck.count && strcmp(s_settings.cat_filter, "all") != 0) {
@@ -457,7 +574,8 @@ static const char* const DONE_TITLES[] = {"搞定！", "漂亮，全背完了！
 
 // 进完成页: 抽标题和一句话; 有没庆祝过的里程碑时先显示里程碑页
 static void enterDoneState(bool allow_milestone) {
-    s_round_count = s_total;
+    s_round_count = 0;
+    for (int i = 0; i < s_total; i++) s_round_count += (s_qrep && s_qrep[i]) ? 0 : 1;
     s_done_title = DONE_TITLES[esp_random() % (sizeof(DONE_TITLES) / sizeof(DONE_TITLES[0]))];
     copy_utf8(s_done_quote, sizeof(s_done_quote), s_quote_count ? s_quotes[esp_random() % s_quote_count] : "");
     s_view_state = VIEW_DONE_STATE;
@@ -471,8 +589,10 @@ static void renderDonePage(const int* box_counts) {
     DonePageInfo info;
     memset(&info, 0, sizeof(info));
     info.title = s_done_title ? s_done_title : DONE_TITLES[0];
-    info.nothing_today = s_round_count == 0;
-    info.today_count = s_round_count;
+    // 今天一共背了几个: 关机再开、再学 5 个、再练一遍都算在一起 (以今天的收获记录为准)
+    const int reviewed = s_ts.day == s_today ? s_ts.reviewed : 0;
+    info.nothing_today = s_round_count == 0 && reviewed == 0;
+    info.today_count = reviewed > s_round_count ? reviewed : s_round_count;
     info.tomorrow_due = study_count_due(s_progress, s_candidates, s_cand_count, s_today + 1);
     info.tomorrow_new = newWordsFor(study_count_unseen(s_progress, s_candidates, s_cand_count));
     info.quote = s_done_quote;
@@ -485,7 +605,92 @@ static void renderDonePage(const int* box_counts) {
     if (next && next - s_log.n <= 7) snprintf(note, sizeof(note), "再背 %d 天就满 %d 天", next - s_log.n, next);
     else if (streak >= 2) snprintf(note, sizeof(note), "已经连续 %d 天", streak);
     info.streak_note = note;
+    info.total = s_cand_count;
+    info.seen = s_cand_count - study_count_unseen(s_progress, s_candidates, s_cand_count);
+    info.more_new = info.seen < info.total;
+    if (s_ts.day == s_today) {
+        info.promoted_today = s_ts.promoted;
+        info.mastered_today = s_ts.mastered;
+    }
     s_ui->renderDone(box_counts, info);
+}
+
+// 我的进度: 总进度、今天的收获、每一批词 (按分类, 最近的在前, 多的合成 "更早")
+static void renderProgressPage() {
+    ProgressPageInfo pi;
+    memset(&pi, 0, sizeof(pi));
+    pi.total = s_cand_count;
+    int bc[8];
+    study_count_boxes(s_progress, s_candidates, s_cand_count, bc);
+    pi.seen = s_cand_count - bc[0];
+    pi.mastered = bc[7];
+    if (s_ts.day == s_today) {
+        pi.reviewed_today = s_ts.reviewed;
+        pi.promoted_today = s_ts.promoted;
+        pi.relearn_total = s_ts.relearn_total;
+        pi.relearn_fixed = s_ts.relearn_fixed;
+        for (int i = 0; i < s_ts.n_conquered; i++) pi.conquered[i] = s_ts.conquered[i];
+        pi.n_conquered = s_ts.n_conquered;
+    }
+    // 统计每个分类
+    enum { MAXC = 24 };
+    static char names[MAXC][20];
+    int seen[MAXC] = {0}, tot[MAXC] = {0}, nc = 0;
+    for (int i = 0; i < s_cand_count; i++) {
+        const WordCard& c = s_deck.cards[s_candidates[i]];
+        const char* name = c.cat[0] ? c.cat : "其他";
+        int k = 0;
+        while (k < nc && strcmp(names[k], name) != 0) k++;
+        if (k == nc) {
+            if (nc == MAXC) continue;
+            snprintf(names[nc++], sizeof(names[0]), "%s", name);
+        }
+        tot[k]++;
+        if (s_progress[s_candidates[i]].seen) seen[k]++;
+    }
+    int order[MAXC];
+    for (int i = 0; i < nc; i++) order[i] = i;
+    for (int i = 1; i < nc; i++)  // 名字大的 (日期新的) 在前
+        for (int j = i; j > 0 && strcmp(names[order[j]], names[order[j - 1]]) > 0; j--) {
+            int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
+        }
+    const int show = nc <= 4 ? nc : 3;
+    for (int i = 0; i < show; i++) pi.cats[i] = {names[order[i]], seen[order[i]], tot[order[i]]};
+    pi.n_cats = show;
+    if (nc > 4) {
+        int a = 0, b = 0;
+        for (int i = 3; i < nc; i++) { a += seen[order[i]]; b += tot[order[i]]; }
+        pi.cats[3] = {"更早", a, b};
+        pi.n_cats = 4;
+    }
+    s_ui->renderProgress(pi);
+}
+
+// 设置页 "每日新词" 的预测: 按菜单里正在选的数字算
+static void updateMenuForecast() {
+    if (s_menu.cursor() != MENU_NEW_PER_DAY || !s_progress) {
+        s_ui->setMenuForecast("", "");
+        return;
+    }
+    const int npd = s_menu.settings().new_per_day;
+    StudyForecast f = study_forecast(s_progress, s_candidates, s_cand_count, s_today, npd, FORECAST_PASS_RATE);
+    const int unseen = study_count_unseen(s_progress, s_candidates, s_cand_count);
+    char l1[96], l2[96];
+    if (f.days_to_all_seen == 0) {
+        snprintf(l1, sizeof(l1), "这个词库的新词都学过了");
+    } else if (s_rtc_valid) {
+        LocalDateTime d;
+        epoch_to_datetime((int64_t)(s_today + f.days_to_all_seen) * 86400 + 12 * 3600, d);
+        snprintf(l1, sizeof(l1), "约 %d 天学完剩下 %d 个新词（%d 月 %d 日）", f.days_to_all_seen, unseen, d.month,
+                 d.day);
+    } else {
+        snprintf(l1, sizeof(l1), "约 %d 天学完剩下 %d 个新词", f.days_to_all_seen, unseen);
+    }
+    int cards = (int)(f.cards_per_day + 5) / 10 * 10;
+    int mins = (int)(f.cards_per_day * FORECAST_SEC_PER_CARD / 60 + 2.5f) / 5 * 5;
+    if (mins < 5) mins = 5;
+    snprintf(l2, sizeof(l2), "未来一个月每天约 %d 张卡，%d 分钟左右", cards < 10 ? 10 : cards, mins);
+    s_ui->setMenuForecast(l1, l2);
 }
 
 static void renderMilestonePage() {
@@ -679,6 +884,7 @@ void setup() {
     loadQuotes();
     if (!loadDeckAtBoot()) s_view_state = VIEW_ERROR;
     else if (s_total == 0) enterDoneState(false);
+    loadTodayStats();
 
     Serial.println("\n[UI] 绘制第一张卡片正面并执行全刷...");
     s_epd.clearBuffer(0xFF);
@@ -687,7 +893,10 @@ void setup() {
     if (s_view_state != VIEW_ERROR) showGreeting();  // 开机问候, 停 2.5 秒
     updateDisplay(true);
     s_last_activity_ms = millis();
-    if (s_view_state != VIEW_ERROR) lookupBootCheck();
+    if (s_view_state != VIEW_ERROR) {
+        bootClockSync();
+        lookupBootCheck();
+    }
 
     Serial.println("=======================================================");
     Serial.println("  交互指南:");
@@ -731,24 +940,102 @@ static void handleReviewAction(review_action_t action) {
         case REVIEW_REMEMBERED:
         case REVIEW_FORGOT: {
             bool remembered = action == REVIEW_REMEMBERED;
-            study_grade(currentProgress(), remembered, s_today, s_state);
+            const int card = s_queue[s_current_index];
+            const int rep = s_qrep ? s_qrep[s_current_index] : 0;
             snprintf(s_last_en, sizeof(s_last_en), "%s", currentCard().en);
             snprintf(s_last_ipa, sizeof(s_last_ipa), "%s", currentCard().ipa);
-            s_last_box = currentProgress().box;
-            uint32_t save_ms = saveProgress();
-            if (study_log_mark(s_log, s_today)) saveStudyLog();  // 今天第一次评分: 记下今天背过
-            LOGI("REV", "%s %s -> 盒 %d, 学习日 %ld 到期 (%s, 写进度 %lu ms)", remembered ? "记住了" : "没记住",
-                          currentCard().en, currentProgress().box, (long)currentProgress().due_day,
-                          s_view_state == VIEW_CARD_FRONT ? "正面直接评" : "看过答案", (unsigned long)save_ms);
+            if (s_practice) {
+                LOGI("REV", "练习 %s %s", remembered ? "记住了" : "没记住", currentCard().en);
+            } else if (rep == 0) {
+                const CardProgress before = currentProgress();
+                const bool peeked = s_view_state != VIEW_CARD_FRONT;
+                study_grade(currentProgress(), remembered, s_today, s_state, peeked);
+                const CardProgress& after = currentProgress();
+                todayStatsTouch();
+                s_ts.reviewed++;
+                if (after.box > before.box && before.seen) s_ts.promoted++;
+                if (after.box == LEITNER_MASTERED && before.box != LEITNER_MASTERED) {
+                    s_ts.mastered++;
+                    LOGI("REV", "毕业! %s 彻底掌握", currentCard().en);
+                }
+                if (!remembered) s_ts.relearn_total++;
+                // 终于记住了: 以前没记住过至少 2 次, 上次也没记住 (在盒 1), 这次一次就对
+                if (remembered && before.seen && before.box == 1 && before.lapses >= 2 && s_ts.n_conquered < 4)
+                    snprintf(s_ts.conquered[s_ts.n_conquered++], 48, "%s", currentCard().en);
+                saveTodayStats();
+                s_last_box = currentProgress().box;
+                uint32_t save_ms = saveProgress();
+                if (study_log_mark(s_log, s_today)) saveStudyLog();  // 今天第一次评分: 记下今天背过
+                LOGI("REV", "%s %s -> 盒 %d, 学习日 %ld 到期 (%s, 写进度 %lu ms)", remembered ? "记住了" : "没记住",
+                              currentCard().en, currentProgress().box, (long)currentProgress().due_day,
+                              s_view_state == VIEW_CARD_FRONT ? "正面直接评" : "看过答案", (unsigned long)save_ms);
+            } else {
+                // 当天重来: 只是补练, 不改盒子和到期日
+                LOGI("REV", "重来第 %d 次 %s %s (%s)", rep, remembered ? "记住了" : "还没记住", currentCard().en,
+                              s_view_state == VIEW_CARD_FRONT ? "正面直接评" : "看过答案");
+                if (remembered && s_retry && !(s_retry[card] & 0x80)) {  // 每个词只算一次 "重来后想起来"
+                    s_retry[card] |= 0x80;
+                    todayStatsTouch();
+                    s_ts.relearn_fixed++;
+                    saveTodayStats();
+                }
+            }
+            if (!remembered) scheduleRetry(card);
             advanceCard();
             break;
         }
-        case REVIEW_RESTART:
-            rebuildQueue(true);  // 再过一遍全部词, 照常评分
-            s_view_state = s_total ? VIEW_CARD_FRONT : VIEW_DONE_STATE;
-            if (!s_total) enterDoneState(false);
-            autoSpeakNewCard();
+        case REVIEW_PRACTICE: {  // 今天背过的词再练一遍, 不评分
+            int n = 0;
+            for (int i = 0; i < s_cand_count; i++)
+                if (gradedToday(s_progress[s_candidates[i]])) s_queue[n++] = s_candidates[i];
+            for (int i = n - 1; i > 0; i--) {  // 打乱
+                int j = (int)(esp_random() % (uint32_t)(i + 1));
+                int t = s_queue[i]; s_queue[i] = s_queue[j]; s_queue[j] = t;
+            }
+            startMiniRound(n, true);
+            LOGI("REV", "再练今天的: %d 个", n);
+            if (n) {
+                s_view_state = VIEW_CARD_FRONT;
+                autoSpeakNewCard();
+            }
             updateDisplay(true);
+            break;
+        }
+        case REVIEW_MORE: {  // 再学 5 个新词; 新词学完了就提前复习 5 个最快到期的
+            int n = 0;
+            for (int i = 0; i < s_cand_count && n < MORE_WORDS; i++)
+                if (!s_progress[s_candidates[i]].seen) s_queue[n++] = s_candidates[i];
+            if (n == 0) {
+                for (int k = 0; k < MORE_WORDS; k++) {
+                    int best = -1;
+                    for (int i = 0; i < s_cand_count; i++) {
+                        const int c = s_candidates[i];
+                        const CardProgress& p = s_progress[c];
+                        if (!p.seen || p.box > LEITNER_BOX_COUNT || p.due_day <= s_today) continue;
+                        bool used = false;
+                        for (int j = 0; j < n && !used; j++) used = s_queue[j] == c;
+                        if (!used && (best < 0 || p.due_day < s_progress[best].due_day)) best = c;
+                    }
+                    if (best < 0) break;
+                    s_queue[n++] = best;
+                }
+            }
+            startMiniRound(n, false);
+            LOGI("REV", "再学 %d 个", n);
+            if (n) {
+                s_view_state = VIEW_CARD_FRONT;
+                autoSpeakNewCard();
+            }
+            updateDisplay(true);
+            break;
+        }
+        case REVIEW_PROGRESS:
+            s_view_state = VIEW_PROGRESS;
+            updateDisplay(false);
+            break;
+        case REVIEW_BACK_TO_DONE:
+            s_view_state = VIEW_DONE_STATE;
+            updateDisplay(false);
             break;
         default:
             break;
@@ -1376,10 +1663,48 @@ static void lookupEnter() {
         lookupBusy("正在连接 Wi-Fi", s_lk.cfg.wifi_ssid);
         wifi_connect(s_lk.cfg.wifi_ssid, s_lk.cfg.wifi_password, 15000);
     }
+    syncClockFromNetwork(s_lk.cfg.utc_offset);
     s_lk.pending = pendingCount();
     if (lookupProcessPending()) return;
     s_lk.stage = LK_HOME;
     updateDisplay(false);
+}
+
+// 连上 Wi-Fi 后用网络时间校准板上的时钟 (每次开机最多一次); 电池耗尽丢了时间也能自己找回来
+static bool s_ntp_synced = false;
+static bool syncClockFromNetwork(int utc_offset) {
+    if (s_ntp_synced || !wifi_is_connected()) return s_ntp_synced;
+    configTime((long)utc_offset * 3600L, 0, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
+    struct tm tmv;
+    if (!getLocalTime(&tmv, 6000) || tmv.tm_year + 1900 < 2025) {
+        LOGW("RTC", "联网对时失败");
+        return false;
+    }
+    LocalDateTime t = {tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec};
+    if (!rtc_write(t)) {
+        LOGE("RTC", "联网对时: 写入时钟失败");
+        return false;
+    }
+    s_ntp_synced = true;
+    LOGI("RTC", "联网对时 %04d-%02d-%02d %02d:%02d:%02d (UTC%+d)", t.year, t.month, t.day, t.hour, t.minute,
+         t.second, utc_offset);
+    checkDayChange();  // 跨天则换队列; 同时刷新时钟有效标记 (底部对时提示)
+    return true;
+}
+
+// 开机时钟无效 (电池耗尽过) 时: 连一下家里的 Wi-Fi 对时, 再关掉
+static void bootClockSync() {
+    if (s_rtc_valid) return;
+    size_t len = 0;
+    char* txt = sdcard_read_file(LOOKUP_CONFIG_PATH, &len);
+    LookupConfig cfg;
+    bool ok = lookup_config_parse(txt, len, cfg);
+    free(txt);
+    if (!ok) return;
+    if (wifi_connect(cfg.wifi_ssid, cfg.wifi_password, 10000) && syncClockFromNetwork(cfg.utc_offset)) {
+        updateDisplay(false);
+    }
+    if (pendingCount() == 0) wifi_off();  // 有待查的词就留着 Wi-Fi 给下面去查
 }
 
 // 开机时: 有外面记下的词, 而且连得上家里的 Wi-Fi, 就直接去查
@@ -1396,6 +1721,7 @@ static void lookupBootCheck() {
         LOGI("LOOKUP", "开机: 有待查的词, 但没连上 Wi-Fi");
         return;
     }
+    syncClockFromNetwork(cfg.utc_offset);
     lookupEnter();
 }
 
@@ -1433,6 +1759,7 @@ static void lookupListen() {
         wifi_connect(s_lk.cfg.wifi_ssid, s_lk.cfg.wifi_password, 5000);
     }
     const bool online = wifi_is_connected();
+    if (online) syncClockFromNetwork(s_lk.cfg.utc_offset);
     const uint32_t rate = s_audio.sampleRate();
     int16_t* buf = nullptr;
     size_t frames = 0;
@@ -1577,7 +1904,7 @@ static void lookupHandle(input_event_t evt) {
     }
 }
 // 电源键长按关机: 全刷关机页 (断电后画面保留) -> 屏幕休眠 -> AXP2101 软关机
-static void powerOffDevice() {
+static void powerOffDevice(bool auto_off = false) {
     if (s_view_state == VIEW_MENU_MODAL) applyMenuSettings();
     const char *off_en, *off_ipa, *off_ex;
     pickPowerOffWord(&off_en, &off_ipa, &off_ex);
@@ -1587,7 +1914,8 @@ static void powerOffDevice() {
     s_epd.displayFull();
     s_epd.sleep();
     Serial.flush();
-    LOGI("PWR", "长按电源键关机 (关机页绘制 %lu ms)", (unsigned long)render_ms);
+    LOGI("PWR", "%s (关机页绘制 %lu ms)", auto_off ? "10 分钟没操作, 自动关机" : "长按电源键关机",
+         (unsigned long)render_ms);
     s_pmic.powerOff();
 
     // 仍在运行说明未断电 (插着 USB 等外部供电时可能如此): 恢复当前页面继续使用
@@ -1820,6 +2148,12 @@ void loop() {
     if (s_view_state == VIEW_LOOKUP && millis() - s_last_activity_ms > LOOKUP_IDLE_EXIT_MS) {
         LOGI("LOOKUP", "2 分钟没操作, 回到背单词");
         lookupExit();
+        s_last_activity_ms = millis();
+    }
+
+    // 用电池时 10 分钟没操作: 自动关机 (进度每张都已存好; 插着 USB 时不关)
+    if (s_view_state != VIEW_LOOKUP && !s_usb_powered && millis() - s_last_activity_ms > AUTO_OFF_MS) {
+        powerOffDevice(true);
         s_last_activity_ms = millis();
     }
 
