@@ -13,6 +13,7 @@ static void trim_copy(char* dst, size_t cap, const char* s, size_t n) {
 bool lookup_config_parse(const char* text, size_t len, LookupConfig& cfg) {
     memset(&cfg, 0, sizeof(cfg));
     snprintf(cfg.asr_host, sizeof(cfg.asr_host), "dashscope.aliyuncs.com");
+    cfg.utc_offset = 8;
     if (!text) return false;
     size_t i = 0;
     while (i < len) {
@@ -40,6 +41,11 @@ bool lookup_config_parse(const char* text, size_t len, LookupConfig& cfg) {
             char h[96];
             trim_copy(h, sizeof(h), v, vl);
             if (h[0]) snprintf(cfg.asr_host, sizeof(cfg.asr_host), "%s", h);
+        } else if (strcmp(key, "utc_offset") == 0) {
+            char t[8];
+            trim_copy(t, sizeof(t), v, vl);
+            int off = 0;
+            if (t[0] && sscanf(t, "%d", &off) == 1 && off >= -12 && off <= 14) cfg.utc_offset = off;
         }
     }
     return cfg.wifi_ssid[0] && cfg.api_key[0];

@@ -21,8 +21,8 @@ static int findDeck(const DeckEntry* decks, int n, const char* id) {
     return -1;
 }
 
-// 每日新词选项: 10 -> 20 -> 30 -> 50 -> 不限 (0) -> 10; 不在选项里的值跳到下一个更大的
-static const uint8_t NEW_PER_DAY_OPTIONS[] = {10, 20, 30, 50, 0};
+// 每日新词选项: 10 -> 15 -> 20 -> 30 -> 50 -> 不限 (0) -> 10; 不在选项里的值跳到下一个更大的
+static const uint8_t NEW_PER_DAY_OPTIONS[] = {10, 15, 20, 30, 50, 0};
 
 uint8_t next_new_per_day(uint8_t current) {
     if (current == 0) return NEW_PER_DAY_OPTIONS[0];

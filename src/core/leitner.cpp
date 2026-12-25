@@ -32,7 +32,7 @@ static bool store_find(const ProgressStore& store, const char* key, int* at) {
     return false;
 }
 
-static bool store_put_key(ProgressStore& store, const char* key, uint8_t box, int32_t due_day) {
+static bool store_put_key(ProgressStore& store, const char* key, uint8_t box, int32_t due_day, uint8_t lapses) {
     int at;
     if (!store_find(store, key, &at)) {
         if (store.count >= store.capacity) return false;
@@ -42,13 +42,14 @@ static bool store_put_key(ProgressStore& store, const char* key, uint8_t box, in
     }
     store.items[at].box = box;
     store.items[at].due_day = due_day;
+    store.items[at].lapses = lapses;
     return true;
 }
 
 bool store_put(ProgressStore& store, const char* en, const CardProgress& p) {
     char key[sizeof(WordProgress::word)];
     progress_word_key(en, key, sizeof(key));
-    return store_put_key(store, key, p.box, p.due_day);
+    return store_put_key(store, key, p.box, p.due_day, p.lapses);
 }
 
 bool store_get(const ProgressStore& store, const char* en, CardProgress& out) {
@@ -56,7 +57,7 @@ bool store_get(const ProgressStore& store, const char* en, CardProgress& out) {
     progress_word_key(en, key, sizeof(key));
     int at;
     if (!store_find(store, key, &at)) return false;
-    out = {store.items[at].box, store.items[at].due_day, true};
+    out = {store.items[at].box, store.items[at].due_day, true, store.items[at].lapses};
     return true;
 }
 
@@ -75,7 +76,9 @@ bool store_parse(const char* json, size_t len, ProgressStore& store) {
         progress_word_key(kv.key().c_str(), key, sizeof(key));
         int box = kv.value()["b"] | 1;
         box = box < 1 ? 1 : box > LEITNER_MASTERED ? LEITNER_MASTERED : box;
-        if (!store_put_key(store, key, (uint8_t)box, kv.value()["d"] | 0)) break;
+        int lapses = kv.value()["l"] | 0;
+        lapses = lapses < 0 ? 0 : lapses > 255 ? 255 : lapses;
+        if (!store_put_key(store, key, (uint8_t)box, kv.value()["d"] | 0, (uint8_t)lapses)) break;
     }
     return true;
 }
@@ -83,10 +86,11 @@ bool store_parse(const char* json, size_t len, ProgressStore& store) {
 void store_load_deck(const ProgressStore& store, const Deck& deck, CardProgress* progress) {
     char key[sizeof(WordProgress::word)];
     for (int i = 0; i < deck.count; i++) {
-        progress[i] = {1, 0, false};
+        progress[i] = {1, 0, false, 0};
         progress_word_key(deck.cards[i].en, key, sizeof(key));
         int at;
-        if (store_find(store, key, &at)) progress[i] = {store.items[at].box, store.items[at].due_day, true};
+        if (store_find(store, key, &at))
+            progress[i] = {store.items[at].box, store.items[at].due_day, true, store.items[at].lapses};
     }
 }
 
@@ -115,8 +119,10 @@ size_t store_serialize(const ProgressStore& store, char* out, size_t out_len) {
             esc[e++] = *c;
         }
         esc[e] = '\0';
-        append(out, out_len, n, "%s\n\"%s\":{\"b\":%d,\"d\":%ld}", i ? "," : "", esc, store.items[i].box,
+        append(out, out_len, n, "%s\n\"%s\":{\"b\":%d,\"d\":%ld", i ? "," : "", esc, store.items[i].box,
                (long)store.items[i].due_day);
+        if (store.items[i].lapses) append(out, out_len, n, ",\"l\":%d", store.items[i].lapses);
+        append(out, out_len, n, "}");
     }
     append(out, out_len, n, "}}\n");
     return n < out_len ? n : 0;
@@ -144,13 +150,29 @@ bool study_roll_day(StudyState& state, int32_t today) {
     return true;
 }
 
-void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& state) {
+void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& state, bool peeked) {
+    const bool was_seen = p.seen;
     if (!p.seen) state.new_today++;
     p.seen = true;
+    if (p.box == LEITNER_BOX_COUNT && was_seen) {
+        // 毕业考
+        if (remembered && !peeked) {
+            p.box = LEITNER_MASTERED;
+            p.due_day = (int32_t)LEITNER_MASTERED_DUE;
+        } else if (remembered) {
+            p.due_day = today + 7;  // 看了答案: 7 天后再考
+        } else {
+            if (p.lapses < 255) p.lapses++;
+            p.box = 3;  // 记了一个多月, 忘一次不用从头来
+            p.due_day = today + LEITNER_BOX_DAYS[p.box];
+        }
+        return;
+    }
     if (remembered) {
         if (p.box < LEITNER_BOX_COUNT) p.box++;
-        else p.box = LEITNER_MASTERED;  // 盒 6 (约一个月后) 仍记得: 毕业
+        else p.box = LEITNER_MASTERED;
     } else {
+        if (was_seen && p.lapses < 255) p.lapses++;
         p.box = 1;
     }
     p.due_day = p.box == LEITNER_MASTERED ? (int32_t)LEITNER_MASTERED_DUE : today + LEITNER_BOX_DAYS[p.box];
@@ -218,4 +240,45 @@ void study_count_boxes(const CardProgress* progress, const int* candidates, int 
         if (!p.seen) counts[0]++;
         else if (p.box >= 1 && p.box <= LEITNER_MASTERED) counts[p.box]++;
     }
+}
+
+// 期望值模拟: 每一盒、每一天各有多少张 (小数), 按答对率分流到下一盒或回盒 1
+StudyForecast study_forecast(const CardProgress* progress, const int* candidates, int n, int32_t today,
+                             int new_per_day, float pass_rate) {
+    enum { H = 30, SPAN = H + 64 };
+    static float due[LEITNER_BOX_COUNT + 1][SPAN];
+    memset(due, 0, sizeof(due));
+    int unseen = 0;
+    for (int i = 0; i < n; i++) {
+        const CardProgress& p = progress[candidates[i]];
+        if (!p.seen) { unseen++; continue; }
+        if (p.box < 1 || p.box > LEITNER_BOX_COUNT) continue;  // 已掌握
+        int32_t off = p.due_day - today;
+        if (off < 1) off = 1;  // 已到期的算明天
+        if (off < SPAN) due[p.box][off] += 1.0f;
+    }
+    StudyForecast f;
+    f.days_to_all_seen = unseen == 0 ? 0 : (new_per_day <= 0 ? 1 : (unseen + new_per_day - 1) / new_per_day);
+    const float q = 1.0f - pass_rate;
+    float left = (float)unseen, total = 0;
+    for (int d = 1; d <= H; d++) {
+        float reviews = 0;
+        for (int b = 1; b <= LEITNER_BOX_COUNT; b++) {
+            float c = due[b][d];
+            if (c <= 0) continue;
+            reviews += c;
+            if (b < LEITNER_BOX_COUNT) {
+                int nd = d + LEITNER_BOX_DAYS[b + 1];
+                if (nd < SPAN) due[b + 1][nd] += c * pass_rate;
+            }
+            if (d + 1 < SPAN) due[1][d + 1] += c * q;
+        }
+        float k = new_per_day <= 0 ? left : (left < new_per_day ? left : (float)new_per_day);
+        left -= k;
+        if (d + 1 < SPAN) due[1][d + 1] += k;
+        // 没记住的当天会重来, 平均再看 1.3 次
+        total += reviews + k + (reviews + k) * q * 1.3f;
+    }
+    f.cards_per_day = total / H;
+    return f;
 }

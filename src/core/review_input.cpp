@@ -12,7 +12,12 @@ review_action_t review_action(ui_view_state_t view, input_event_t evt) {
             if (evt == EVT_DIAL_DOWN) return REVIEW_REMEMBERED;
             return REVIEW_NONE;
         case VIEW_DONE_STATE:
-            if (evt == EVT_DIAL_UP || evt == EVT_DIAL_CONFIRM || evt == EVT_DIAL_DOWN) return REVIEW_RESTART;
+            if (evt == EVT_DIAL_UP) return REVIEW_PRACTICE;
+            if (evt == EVT_DIAL_CONFIRM) return REVIEW_MORE;
+            if (evt == EVT_DIAL_DOWN) return REVIEW_PROGRESS;
+            return REVIEW_NONE;
+        case VIEW_PROGRESS:
+            if (evt == EVT_DIAL_UP) return REVIEW_BACK_TO_DONE;
             return REVIEW_NONE;
         default:
             return REVIEW_NONE;
