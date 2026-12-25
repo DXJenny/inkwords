@@ -36,8 +36,9 @@ void test_grade_moves_box_and_due() {
     TEST_ASSERT_TRUE(p.seen);
     p.box = 5;
     study_grade(p, true, TODAY, s_state);
-    TEST_ASSERT_EQUAL(5, p.box);  // 最高盒 5
-    TEST_ASSERT_EQUAL(TODAY + 14, p.due_day);
+    TEST_ASSERT_EQUAL(6, p.box);
+    TEST_ASSERT_EQUAL(TODAY + 30, p.due_day);
+    p.box = 2;
     study_grade(p, false, TODAY, s_state);
     TEST_ASSERT_EQUAL(1, p.box);
     TEST_ASSERT_EQUAL(TODAY + 1, p.due_day);  // 盒 1 明天到期
@@ -49,6 +50,41 @@ void test_new_today_counts_first_grade_only() {
     study_grade(p, false, TODAY, s_state);
     study_grade(p, true, TODAY, s_state);
     TEST_ASSERT_EQUAL(1, s_state.new_today);
+}
+
+// 毕业考: 第 6 盒不看答案记住了才掌握; 看了答案留在 6 盒 7 天后再考; 没记住退回 3 盒
+void test_graduation_exam() {
+    CardProgress p = {6, TODAY, true, 0};
+    study_grade(p, true, TODAY, s_state, true);
+    TEST_ASSERT_EQUAL(6, p.box);
+    TEST_ASSERT_EQUAL(TODAY + 7, p.due_day);
+    study_grade(p, false, TODAY, s_state);
+    TEST_ASSERT_EQUAL(3, p.box);
+    TEST_ASSERT_EQUAL(1, p.lapses);
+    p = {6, TODAY, true, 0};
+    study_grade(p, true, TODAY, s_state);
+    TEST_ASSERT_EQUAL(LEITNER_MASTERED, p.box);
+}
+
+// 学过以后没记住才算一次 lapse; 第一次学 (新词) 没记住不算
+void test_lapses_count_only_seen_words() {
+    CardProgress p = {1, 0, false, 0};
+    study_grade(p, false, TODAY, s_state);
+    TEST_ASSERT_EQUAL(0, p.lapses);
+    study_grade(p, false, TODAY, s_state);
+    TEST_ASSERT_EQUAL(1, p.lapses);
+}
+
+// 预测: 新词越多越快学完; 没有新词时天数为 0
+void test_forecast() {
+    CardProgress pr[6];
+    for (int i = 0; i < 6; i++) pr[i] = {1, 0, false, 0};
+    StudyForecast a = study_forecast(pr, ALL, 6, TODAY, 2, 0.7f);
+    TEST_ASSERT_EQUAL(3, a.days_to_all_seen);
+    TEST_ASSERT_TRUE(a.cards_per_day > 0);
+    for (int i = 0; i < 6; i++) pr[i] = {2, TODAY + 1, true, 0};
+    StudyForecast b = study_forecast(pr, ALL, 6, TODAY, 10, 0.7f);
+    TEST_ASSERT_EQUAL(0, b.days_to_all_seen);
 }
 
 void test_roll_day_resets_new_count() {
@@ -223,7 +259,7 @@ void test_store_parse_robust() {
     const char* j = R"({"day":5,"words":{"x":{"b":9,"d":7},"y":{"b":0},"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"b":2}}})";
     TEST_ASSERT_TRUE(store_parse(j, strlen(j), s_store));
     TEST_ASSERT_EQUAL(2, s_store.count);
-    TEST_ASSERT_EQUAL(5, s_store.items[0].box);
+    TEST_ASSERT_EQUAL(LEITNER_MASTERED, s_store.items[0].box);  // 超出范围按已掌握
     TEST_ASSERT_EQUAL(7, s_store.items[0].due_day);
     TEST_ASSERT_EQUAL(1, s_store.items[1].box);
     TEST_ASSERT_EQUAL(0, s_store.state.new_today);
@@ -260,7 +296,7 @@ void test_box_counts_keep_unseen_out_of_box1() {
     s_prog[0] = {1, TODAY, true};
     s_prog[1] = {2, TODAY + 1, true};
     s_prog[2] = {5, TODAY + 14, true};
-    int counts[6];
+    int counts[8];
     study_count_boxes(s_prog, ALL, 6, counts);
     TEST_ASSERT_EQUAL(3, counts[0]);
     TEST_ASSERT_EQUAL(1, counts[1]);
@@ -270,11 +306,31 @@ void test_box_counts_keep_unseen_out_of_box1() {
     TEST_ASSERT_EQUAL(1, counts[5]);
 }
 
+void test_store_keeps_lapses() {
+    resetStore();
+    store_put(s_store, "hard", {1, TODAY, true, 3});
+    store_put(s_store, "easy", {2, TODAY, true, 0});
+    char buf[512];
+    size_t n = store_serialize(s_store, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"l\":3"));
+    TEST_ASSERT_TRUE(store_parse(buf, n, s_store));
+    CardProgress p;
+    TEST_ASSERT_TRUE(store_get(s_store, "hard", p));
+    TEST_ASSERT_EQUAL(3, p.lapses);
+    TEST_ASSERT_TRUE(store_get(s_store, "easy", p));
+    TEST_ASSERT_EQUAL(0, p.lapses);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_grade_moves_box_and_due);
     RUN_TEST(test_new_today_counts_first_grade_only);
     RUN_TEST(test_roll_day_resets_new_count);
+    RUN_TEST(test_graduation_exam);
+    RUN_TEST(test_lapses_count_only_seen_words);
+    RUN_TEST(test_forecast);
+    RUN_TEST(test_store_keeps_lapses);
     RUN_TEST(test_queue_due_plus_limited_new);
     RUN_TEST(test_queue_respects_new_today_and_unlimited);
     RUN_TEST(test_queue_only_uses_candidates);
