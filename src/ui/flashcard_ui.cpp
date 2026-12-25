@@ -83,6 +83,18 @@ void FlashcardUI::drawKeyBar(const char* left, const char* mid, const char* righ
 // 背单词页顶部: 左边词库名 + 这个词在第几盒 (6 个小圆点), 右边 "5 / 20"
 void FlashcardUI::drawCardHeader(int box, int card_idx, int total_cards) {
     _canvas.drawString(MARGIN, 22, _deck_label, Font16, true);
+    if (_exam || _practice || _repeat > 0) {
+        // 当天没记住的词又回来了: 词库名右边一个黑底小标签 "再来一次 · 2"
+        char tag[32];
+        if (_exam) snprintf(tag, sizeof(tag), "★ 毕业考");
+        else if (_practice && _repeat == 0) snprintf(tag, sizeof(tag), "练习 · 不改盒子");
+        else if (_repeat > 1) snprintf(tag, sizeof(tag), "再来一次 · %d", _repeat);
+        else snprintf(tag, sizeof(tag), "再来一次");
+        int x = MARGIN + _canvas.measureStringWidth(_deck_label, Font16) + 14;
+        int tw = _canvas.measureStringWidth(tag, Font16);
+        _canvas.fillRoundRect(x, 18, tw + 16, 26, 6, true);
+        _canvas.drawString(x + 8, 22, tag, Font16, false);
+    }
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d / %d", card_idx + 1, total_cards);
     int w = _canvas.measureStringWidth(cnt, Lora18);
@@ -208,6 +220,26 @@ void FlashcardUI::renderFront(const WordCard& card, const CardProgress& prog, in
     drawCardHeader(prog.box, card_idx, total_cards);
 
     int y;
+    if (_exam) {
+        // 毕业考: 不给英文, 看中文和例句填空, 自己想出这个词; 不看答案直接 "记住了" 才算毕业
+        // 只给核心意思: 去掉词性, 截到第一个 "；" 或括号 (括号里的提示常带着这个词本身)
+        char zh[96];
+        strip_pos(card.zh, zh, sizeof(zh));
+        static const char* const cut[] = {"；", "（", "("};
+        for (const char* c : cut) {
+            char* q = strstr(zh, c);
+            if (q && q != zh) *q = 0;
+        }
+        _canvas.drawString(MARGIN + 2, 150, "最后一关：不看答案，想出这个词", Font20, true);
+        y = _canvas.drawStringWrapped(MARGIN, 230, UI_WIDTH - 2 * MARGIN, 10, zh, SerifZh32, true, 400) + 18;
+        drawShortRule(MARGIN + 4, y);
+        if (card.ex_blank[0]) {
+            const FontDef& ef = fontCovers(card.ex_blank, Lora22i) ? Lora22i : Font20;
+            y = _canvas.drawStringWrapped(MARGIN + 2, y + 24, UI_WIDTH - 2 * MARGIN, 8, card.ex_blank, ef, true, 600);
+        }
+        drawKeyBar("@发音", "● 看答案", "▼ 想出来了");
+        return;
+    }
     if (_dir == DIR_ZH_TO_EN) {
         char zh[96];
         strip_pos(card.zh, zh, sizeof(zh));
@@ -266,7 +298,8 @@ void FlashcardUI::renderBack(const WordCard& card, const CardProgress& prog, int
         _canvas.drawString(MARGIN, y, "EXAMPLE", Lora14, true);
         _canvas.drawStringWrapped(MARGIN, y + 22, max_w, 8, card.ex, Lora22i, true, CONTENT_BOTTOM);
     }
-    drawKeyBar("▲ 没记住", "● 正面", "▼ 记住了");
+    if (_exam) drawKeyBar("▲ 没记住", "● 正面", "▼ 下次再考");  // 看了答案就不算毕业
+    else drawKeyBar("▲ 没记住", "● 正面", "▼ 记住了");
 }
 
 // 一句话在纸条里居中: 按宽度折成最多 3 行, 优先在 "，" 后断开
@@ -314,19 +347,27 @@ void FlashcardUI::renderDone(const int box_counts[8], const DonePageInfo& info) 
         drawShortRule(MARGIN + 4, 290);
         snprintf(buf, sizeof(buf), "明天有 %d 个复习", info.tomorrow_due);
         _canvas.drawString(MARGIN + 2, 312, buf, Font24, true);
-        _canvas.drawString(MARGIN + 2, 350, "想多练可以按中键，全部再过一遍", Font20, true);
+        _canvas.drawString(MARGIN + 2, 350, info.more_new ? "想多学可以按中键，再学 5 个新词" : "新词都学过了，按中键提前复习 5 个", Font20, true);
         _canvas.drawString(MARGIN + 2, 384, "或者去查几个新词？", Font20, true);
     } else {
         _canvas.drawString(MARGIN, 40, info.title ? info.title : "搞定！", Font48, true);
         snprintf(buf, sizeof(buf), "今天 %d 个词全部背完 · 明天 %d 个复习", info.today_count, info.tomorrow_due);
-        _canvas.drawString(MARGIN + 2, 120, buf, Font20, true);
+        _canvas.drawString(MARGIN + 2, 116, buf, Font20, true);
+        // 今天的进步: 只说好消息
+        if (info.promoted_today > 0) {
+            if (info.mastered_today > 0)
+                snprintf(buf, sizeof(buf), "↑ 今天 %d 个词升级，%d 个彻底掌握！", info.promoted_today, info.mastered_today);
+            else
+                snprintf(buf, sizeof(buf), "↑ 今天 %d 个词升级了", info.promoted_today);
+            _canvas.drawString(MARGIN + 2, 146, buf, Font20, true);
+        }
 
         // 抽一句: 像幸运饼干里的小纸条
         if (info.quote && *info.quote) {
             char lines[3][96];
             int n = quoteLines(_canvas, info.quote, UI_WIDTH - 2 * MARGIN - 40, lines);
             int h = 30 + n * 32;
-            int top = 162;
+            int top = 186;
             _canvas.drawRect(MARGIN, top, UI_WIDTH - 2 * MARGIN, h, true);
             for (int x = MARGIN + 8; x < UI_WIDTH - MARGIN - 8; x += 10) {
                 _canvas.drawFastHLine(x, top + 5, 4, true);
@@ -335,12 +376,26 @@ void FlashcardUI::renderDone(const int box_counts[8], const DonePageInfo& info) 
             for (int i = 0; i < n; i++) _canvas.drawStringCentered(top + 15 + i * 32, lines[i], SerifZh24, true);
         }
 
+        // 总进度: 放在阶梯左上的空白里 —— 已经认识多少个、离背完整本还有多远
+        if (info.total > 0) {
+            const int top = 318;
+            _canvas.drawString(MARGIN, top, "已经认识", Font16, true);
+            snprintf(buf, sizeof(buf), "%d", info.seen);
+            int w = _canvas.drawString(MARGIN, top + 20, buf, Lora34, true);
+            snprintf(buf, sizeof(buf), "/ %d", info.total);
+            _canvas.drawString(MARGIN + w + 6, top + 32, buf, Lora22, true);
+            const int bw = 210, by = top + 66;
+            _canvas.drawRect(MARGIN, by, bw, 12, true);
+            int fill = (int)((long)(bw - 4) * info.seen / info.total);
+            if (fill > 0) _canvas.fillRect(MARGIN + 2, by + 2, fill, 8, true);
+        }
+
         // 升级圆点: 未学 → 盒 1..6 → 已掌握, 一级一级往上走
         static const char* const labels[8] = {"未学", "1", "2", "3", "4", "5", "6", "掌握"};
         int px[8], py[8];
         for (int i = 0; i < 8; i++) {
             px[i] = 62 + i * 51;
-            py[i] = 340 + (7 - i) * 22;
+            py[i] = 362 + (7 - i) * 21;
         }
         for (int i = 0; i < 7; i++) {  // 虚线连起来
             for (int t = 0; t < 100; t += 8) {
@@ -389,9 +444,81 @@ void FlashcardUI::renderDone(const int box_counts[8], const DonePageInfo& info) 
             _canvas.drawString(cx - w / 2, cy + 20, wd[i], Font16, true);
         }
     }
-    _canvas.drawFastHLine(MARGIN, 690, UI_WIDTH - 2 * MARGIN, true);
-    _canvas.drawString(MARGIN, 702, "长按中键 查单词  ·  长按发音键 设置", Font20, true);
-    _canvas.drawStringCentered(744, "● 再过一遍", Font20, true);
+    _canvas.drawFastHLine(MARGIN, 682, UI_WIDTH - 2 * MARGIN, true);
+    _canvas.drawString(MARGIN, 690, "长按中键 查单词  ·  长按发音键 设置", Font16, true);
+    drawKeyBar(info.nothing_today ? "" : "▲ 再练今天的", info.more_new ? "● 再学 5 个" : "● 再背 5 个", "▼ 我的进度");
+}
+
+// 结束页往下翻: 我的进度 —— 总进度、今天的收获、攻下的难词、每一批词
+void FlashcardUI::renderProgress(const ProgressPageInfo& info) {
+    _canvas.clear(true);
+    char buf[96];
+    _canvas.drawString(MARGIN, 40, "我的进度", Font48, true);
+
+    // 总进度: 大数字 + 进度条
+    _canvas.drawString(MARGIN + 2, 118, "已经认识", Font20, true);
+    snprintf(buf, sizeof(buf), "%d", info.seen);
+    int w = _canvas.drawString(MARGIN, 140, buf, Num120, true);
+    snprintf(buf, sizeof(buf), "/ %d 个词", info.total);
+    _canvas.drawString(MARGIN + w + 10, 214, buf, SerifZh24, true);
+    const int bw = UI_WIDTH - 2 * MARGIN;
+    _canvas.drawRect(MARGIN, 272, bw, 16, true);
+    int fill = info.total ? (int)((long)(bw - 4) * info.seen / info.total) : 0;
+    if (fill > 0) _canvas.fillRect(MARGIN + 2, 274, fill, 12, true);
+    snprintf(buf, sizeof(buf), "%d%%", info.total ? info.seen * 100 / info.total : 0);
+    _canvas.drawString(MARGIN, 296, buf, Font16, true);
+    snprintf(buf, sizeof(buf), "彻底掌握 %d 个", info.mastered);
+    w = _canvas.measureStringWidth(buf, Font16);
+    _canvas.drawString(UI_WIDTH - MARGIN - w, 296, buf, Font16, true);
+
+    // 今天
+    int y = 340;
+    _canvas.drawFastHLine(MARGIN, y, bw, true);
+    _canvas.drawString(MARGIN, y + 12, "今天", SerifZh24, true);
+    snprintf(buf, sizeof(buf), "复习了 %d 个词，%d 个升级", info.reviewed_today, info.promoted_today);
+    _canvas.drawString(MARGIN + 70, y + 16, buf, Font20, true);
+    y += 50;
+    if (info.relearn_total > 0) {
+        if (info.relearn_fixed >= info.relearn_total)
+            snprintf(buf, sizeof(buf), "错的 %d 个，重来后全都想起来了", info.relearn_total);
+        else
+            snprintf(buf, sizeof(buf), "错的 %d 个，重来后想起来 %d 个", info.relearn_total, info.relearn_fixed);
+        _canvas.drawString(MARGIN + 70, y, buf, Font20, true);
+        y += 36;
+    }
+    if (info.n_conquered > 0) {
+        _canvas.drawString(MARGIN + 70, y, "终于记住了：", Font20, true);
+        y += 32;
+        int x = MARGIN + 70;
+        for (int i = 0; i < info.n_conquered; i++) {
+            const FontDef& f = fontCovers(info.conquered[i], Lora22i) ? Lora22i : Font20;
+            int ww = _canvas.measureStringWidth(info.conquered[i], f);
+            if (x + ww > UI_WIDTH - MARGIN) { x = MARGIN + 70; y += 32; }
+            _canvas.drawString(x, y, info.conquered[i], f, true);
+            x += ww + 12;
+            if (i + 1 < info.n_conquered) { _canvas.drawString(x, y + 2, "·", Font20, true); x += 22; }
+        }
+        y += 40;
+    }
+
+    // 每一批词
+    if (info.n_cats > 0) {
+        y = y < 500 ? 500 : y + 6;
+        _canvas.drawFastHLine(MARGIN, y, bw, true);
+        _canvas.drawString(MARGIN, y + 12, "每一批", SerifZh24, true);
+        y += 50;
+        for (int i = 0; i < info.n_cats && y <= 690; i++, y += 30) {
+            _canvas.drawString(MARGIN, y, info.cats[i].name, Font20, true);
+            const int bx = MARGIN + 100, bl = 230;
+            _canvas.drawRect(bx, y + 6, bl, 12, true);
+            int f2 = info.cats[i].total ? (int)((long)(bl - 4) * info.cats[i].seen / info.cats[i].total) : 0;
+            if (f2 > 0) _canvas.fillRect(bx + 2, y + 8, f2, 8, true);
+            snprintf(buf, sizeof(buf), "%d/%d", info.cats[i].seen, info.cats[i].total);
+            w = _canvas.measureStringWidth(buf, Font16);
+            _canvas.drawString(UI_WIDTH - MARGIN - w, y + 3, buf, Font16, true);
+        }
+    }
+    drawKeyBar("▲ 返回", "", "");
 }
 
 void FlashcardUI::renderMilestone(int days, const char* title, const char* line1, const char* line2,
@@ -608,6 +735,12 @@ void FlashcardUI::renderMenu(const SettingsMenu& menu) {
             int w = _canvas.measureStringWidth(value, Font24);
             _canvas.drawString(UI_WIDTH - 44 - w, ty, value, Font24, true);
         }
+    }
+    // 每日新词的预测: 换一个数字就跟着变
+    if (menu.cursor() == MENU_NEW_PER_DAY && _fc1[0]) {
+        const int fy = row_y0 + MENU_ITEM_COUNT * row_h + 8;
+        _canvas.drawString(MARGIN, fy, _fc1, Font20, true);
+        if (_fc2[0]) _canvas.drawString(MARGIN, fy + 30, _fc2, Font20, true);
     }
     drawKeyBar("▲ 上", "● 改", "▼ 下");
 }
