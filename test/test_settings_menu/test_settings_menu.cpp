@@ -158,22 +158,22 @@ void test_deck_single_or_none_does_nothing() {
     TEST_ASSERT_EQUAL_STRING("spbcn_r1", s_menu.deckLabel());
 }
 
-// 每日新词: 10 -> 20 -> 30 -> 50 -> 不限 -> 10
+// 每日新词: 10 -> 15 -> 20 -> 30 -> 50 -> 不限 -> 10
 void test_new_per_day_cycles() {
     UserSettings s = defaults();
     s.new_per_day = 10;
     s_menu.open(s);
     s_menu.handle(EVT_DIAL_DOWN);
-    const uint8_t expect[] = {20, 30, 50, 0, 10};
+    const uint8_t expect[] = {15, 20, 30, 50, 0, 10};
     for (uint8_t v : expect) {
         TEST_ASSERT_EQUAL(MENU_ACT_REDRAW, s_menu.handle(EVT_DIAL_CONFIRM));
         TEST_ASSERT_EQUAL(v, s_menu.settings().new_per_day);
     }
 }
 
-// 不在选项里的值 (如旧设置 15) 跳到下一个更大的选项, 超过 50 跳到不限
+// 不在选项里的值 (如 12) 跳到下一个更大的选项, 超过 50 跳到不限
 void test_next_new_per_day_from_odd_values() {
-    TEST_ASSERT_EQUAL(20, next_new_per_day(15));
+    TEST_ASSERT_EQUAL(15, next_new_per_day(12));
     TEST_ASSERT_EQUAL(10, next_new_per_day(5));
     TEST_ASSERT_EQUAL(0, next_new_per_day(80));
 }
