@@ -11,3 +11,6 @@ wifi_password=
 
 # 阿里云百炼的 API Key (以 sk- 开头)
 api_key=
+
+# (可选) 联网自动对时用的时区, 北京时间是 8, 一般不用改
+# utc_offset=8
