@@ -83,7 +83,7 @@ struct UserSettings {
     review_dir_t dir;           // 背卡方向: DIR_EN_TO_ZH 或 DIR_ZH_TO_EN
     bool         auto_speak;    // 切卡时是否自动播放发音 MP3
     uint8_t      volume;        // 扬声器音量 (0 ~ 100)
-    uint8_t      new_per_day;   // 每日新词上限, 0 为不限 (NEW_PER_DAY_UNLIMITED)
+    uint8_t      new_per_day;   // 每日新词上限, 0 为不限 (NEW_PER_DAY_UNLIMITED), 255 为只复习
 };
 
 #endif // SPELL_TYPES_H

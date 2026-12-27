@@ -86,6 +86,9 @@ public:
     // "再练今天的": 只练不评分, 左上角标 "练习"
     void setPractice(bool on) { _practice = on; }
 
+    // 第一次见的新词: 左上角标 "新词", 正面右键改成 "▼ 早就认识"
+    void setNewWord(bool on) { _new_word = on; }
+
     // 设置页光标在 "每日新词" 时, 列表下方显示的两行预测 (空串不显示)
     void setMenuForecast(const char* line1, const char* line2) {
         snprintf(_fc1, sizeof(_fc1), "%s", line1 ? line1 : "");
@@ -140,6 +143,7 @@ private:
     int _repeat = 0;
     bool _exam = false;
     bool _practice = false;
+    bool _new_word = false;
     char _fc1[96] = "";
     char _fc2[96] = "";
 

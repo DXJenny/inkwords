@@ -38,7 +38,7 @@ typedef enum {
     TIME_FIELD_MINUTE
 } time_field_t;
 
-// 每日新词的下一个选项 (10/20/30/50/不限 循环, 0 表示不限)
+// 每日新词的下一个选项 (10/15/20/30/50/不限/只复习 循环, 0 表示不限, 255 表示只复习)
 uint8_t next_new_per_day(uint8_t current);
 
 class SettingsMenu {
