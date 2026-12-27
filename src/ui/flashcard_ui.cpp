@@ -83,11 +83,12 @@ void FlashcardUI::drawKeyBar(const char* left, const char* mid, const char* righ
 // 背单词页顶部: 左边词库名 + 这个词在第几盒 (6 个小圆点), 右边 "5 / 20"
 void FlashcardUI::drawCardHeader(int box, int card_idx, int total_cards) {
     _canvas.drawString(MARGIN, 22, _deck_label, Font16, true);
-    if (_exam || _practice || _repeat > 0) {
+    if (_exam || _practice || _repeat > 0 || _new_word) {
         // 当天没记住的词又回来了: 词库名右边一个黑底小标签 "再来一次 · 2"
         char tag[32];
         if (_exam) snprintf(tag, sizeof(tag), "★ 毕业考");
         else if (_practice && _repeat == 0) snprintf(tag, sizeof(tag), "练习 · 不改盒子");
+        else if (_new_word && _repeat == 0) snprintf(tag, sizeof(tag), "新词");
         else if (_repeat > 1) snprintf(tag, sizeof(tag), "再来一次 · %d", _repeat);
         else snprintf(tag, sizeof(tag), "再来一次");
         int x = MARGIN + _canvas.measureStringWidth(_deck_label, Font16) + 14;
@@ -265,7 +266,7 @@ void FlashcardUI::renderFront(const WordCard& card, const CardProgress& prog, in
         _canvas.fillRoundRect(MARGIN, y + 22, w + 24, 28, 14, true);
         _canvas.drawString(MARGIN + 12, y + 28, t, Font16, false);
     }
-    drawKeyBar("@发音", "● 看答案", "▼ 记住了");
+    drawKeyBar("@发音", "● 看答案", _new_word ? "▼ 早就认识" : "▼ 记住了");
 }
 
 void FlashcardUI::renderBack(const WordCard& card, const CardProgress& prog, int card_idx, int total_cards) {
@@ -705,6 +706,7 @@ void FlashcardUI::renderMenu(const SettingsMenu& menu) {
             case MENU_NEW_PER_DAY:
                 label = "每日新词";
                 if (s.new_per_day == 0) snprintf(value, sizeof(value), "不限");
+                else if (s.new_per_day == 255) snprintf(value, sizeof(value), "只复习");
                 else snprintf(value, sizeof(value), "%d 个", s.new_per_day);
                 break;
             case MENU_VOLUME: {
