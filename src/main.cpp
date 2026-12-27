@@ -144,6 +144,7 @@ static void syncBatteryToUi() {
 // 明天能学的新词数: 受每日额度限制
 static int newWordsFor(int unseen) {
     int limit = s_settings.new_per_day;
+    if (limit == NEW_PER_DAY_REVIEW_ONLY) return 0;
     return (limit == NEW_PER_DAY_UNLIMITED || unseen < limit) ? unseen : limit;
 }
 
@@ -180,6 +181,7 @@ static void updateDisplay(bool force_full_refresh = false) {
     s_ui->setPractice(on_card && s_practice);
     s_ui->setExam(on_card && !s_practice && rep_n == 0 && currentProgress().box == LEITNER_BOX_COUNT &&
                   currentProgress().seen);
+    s_ui->setNewWord(on_card && !s_practice && rep_n == 0 && !currentProgress().seen);
     if (s_view_state == VIEW_ERROR) {
         s_ui->renderError(s_error_title, s_error_detail);
     } else if (s_view_state == VIEW_CARD_FRONT) {
@@ -255,6 +257,23 @@ static void scheduleRetry(int card) {
     s_retry[card] = (s_retry[card] & 0x80) | ((s_retry[card] & 0x7F) + 1);
     s_qrep[pos] = s_retry[card] & 0x7F;
     s_total++;
+}
+
+// "早就认识" 不占当日新词名额: 往队尾补一个还没学过、也不在队列里的新词
+static void topUpNewWord() {
+    if (s_total >= s_queue_cap) return;
+    for (int i = 0; i < s_cand_count; i++) {
+        const int c = s_candidates[i];
+        if (s_progress[c].seen) continue;
+        bool queued = false;
+        for (int j = s_current_index + 1; j < s_total && !queued; j++) queued = s_queue[j] == c;
+        if (queued) continue;
+        s_queue[s_total] = c;
+        if (s_qrep) s_qrep[s_total] = 0;
+        s_total++;
+        LOGI("REV", "补一个新词 %s", s_deck.cards[c].en);
+        return;
+    }
 }
 
 // ---- 今天的收获 ----
@@ -678,6 +697,8 @@ static void updateMenuForecast() {
     char l1[96], l2[96];
     if (f.days_to_all_seen == 0) {
         snprintf(l1, sizeof(l1), "这个词库的新词都学过了");
+    } else if (f.days_to_all_seen < 0) {
+        snprintf(l1, sizeof(l1), "只复习学过的词，还有 %d 个新词先不学", unseen);
     } else if (s_rtc_valid) {
         LocalDateTime d;
         epoch_to_datetime((int64_t)(s_today + f.days_to_all_seen) * 86400 + 12 * 3600, d);
@@ -949,8 +970,12 @@ static void handleReviewAction(review_action_t action) {
             } else if (rep == 0) {
                 const CardProgress before = currentProgress();
                 const bool peeked = s_view_state != VIEW_CARD_FRONT;
-                study_grade(currentProgress(), remembered, s_today, s_state, peeked);
+                const bool known = study_grade(currentProgress(), remembered, s_today, s_state, peeked);
                 const CardProgress& after = currentProgress();
+                if (known) {
+                    LOGI("REV", "早就认识 %s -> 盒 %d, %d 天后毕业考", currentCard().en, after.box, KNOWN_EXAM_DAYS);
+                    topUpNewWord();  // 不占新词名额: 补一个新词到队尾
+                }
                 todayStatsTouch();
                 s_ts.reviewed++;
                 if (after.box > before.box && before.seen) s_ts.promoted++;
