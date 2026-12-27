@@ -150,8 +150,15 @@ bool study_roll_day(StudyState& state, int32_t today) {
     return true;
 }
 
-void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& state, bool peeked) {
+bool study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& state, bool peeked) {
     const bool was_seen = p.seen;
+    if (!was_seen && remembered && !peeked) {
+        // 早就认识: 不占当日新词名额, 一周后毕业考验证
+        p.seen = true;
+        p.box = LEITNER_BOX_COUNT;
+        p.due_day = today + KNOWN_EXAM_DAYS;
+        return true;
+    }
     if (!p.seen) state.new_today++;
     p.seen = true;
     if (p.box == LEITNER_BOX_COUNT && was_seen) {
@@ -166,7 +173,7 @@ void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& st
             p.box = 3;  // 记了一个多月, 忘一次不用从头来
             p.due_day = today + LEITNER_BOX_DAYS[p.box];
         }
-        return;
+        return false;
     }
     if (remembered) {
         if (p.box < LEITNER_BOX_COUNT) p.box++;
@@ -176,6 +183,7 @@ void study_grade(CardProgress& p, bool remembered, int32_t today, StudyState& st
         p.box = 1;
     }
     p.due_day = p.box == LEITNER_MASTERED ? (int32_t)LEITNER_MASTERED_DUE : today + LEITNER_BOX_DAYS[p.box];
+    return false;
 }
 
 static uint32_t xorshift(uint32_t& s) {
@@ -197,7 +205,8 @@ static void shuffle(int* a, int n, uint32_t seed) {
 
 int study_build_queue(const CardProgress* progress, const int* candidates, int n, int32_t today,
                       int new_per_day, const StudyState& state, uint32_t seed, int* out) {
-    int new_left = new_per_day == NEW_PER_DAY_UNLIMITED ? n : new_per_day - state.new_today;
+    int new_left = new_per_day == NEW_PER_DAY_UNLIMITED ? n
+                 : new_per_day == NEW_PER_DAY_REVIEW_ONLY ? 0 : new_per_day - state.new_today;
     int q = 0;
     for (int i = 0; i < n; i++) {
         const CardProgress& p = progress[candidates[i]];
@@ -258,7 +267,9 @@ StudyForecast study_forecast(const CardProgress* progress, const int* candidates
         if (off < SPAN) due[p.box][off] += 1.0f;
     }
     StudyForecast f;
-    f.days_to_all_seen = unseen == 0 ? 0 : (new_per_day <= 0 ? 1 : (unseen + new_per_day - 1) / new_per_day);
+    const bool review_only = new_per_day == NEW_PER_DAY_REVIEW_ONLY;
+    f.days_to_all_seen = unseen == 0 ? 0 : review_only ? -1
+                       : (new_per_day <= 0 ? 1 : (unseen + new_per_day - 1) / new_per_day);
     const float q = 1.0f - pass_rate;
     float left = (float)unseen, total = 0;
     for (int d = 1; d <= H; d++) {
@@ -273,7 +284,7 @@ StudyForecast study_forecast(const CardProgress* progress, const int* candidates
             }
             if (d + 1 < SPAN) due[1][d + 1] += c * q;
         }
-        float k = new_per_day <= 0 ? left : (left < new_per_day ? left : (float)new_per_day);
+        float k = review_only ? 0 : new_per_day <= 0 ? left : (left < new_per_day ? left : (float)new_per_day);
         left -= k;
         if (d + 1 < SPAN) due[1][d + 1] += k;
         // 没记住的当天会重来, 平均再看 1.3 次

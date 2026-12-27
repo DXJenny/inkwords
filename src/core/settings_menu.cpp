@@ -1,4 +1,5 @@
 #include "settings_menu.h"
+#include "leitner.h"
 #include <string.h>
 
 void SettingsMenu::open(const UserSettings& settings, const DeckEntry* decks, int deck_count,
@@ -21,11 +22,12 @@ static int findDeck(const DeckEntry* decks, int n, const char* id) {
     return -1;
 }
 
-// 每日新词选项: 10 -> 15 -> 20 -> 30 -> 50 -> 不限 (0) -> 10; 不在选项里的值跳到下一个更大的
-static const uint8_t NEW_PER_DAY_OPTIONS[] = {10, 15, 20, 30, 50, 0};
+// 每日新词选项: 10 -> 15 -> 20 -> 30 -> 50 -> 不限 (0) -> 只复习 (255) -> 10; 不在选项里的值跳到下一个更大的
+static const uint8_t NEW_PER_DAY_OPTIONS[] = {10, 15, 20, 30, 50};
 
 uint8_t next_new_per_day(uint8_t current) {
-    if (current == 0) return NEW_PER_DAY_OPTIONS[0];
+    if (current == NEW_PER_DAY_REVIEW_ONLY) return NEW_PER_DAY_OPTIONS[0];
+    if (current == 0) return NEW_PER_DAY_REVIEW_ONLY;
     for (uint8_t v : NEW_PER_DAY_OPTIONS) {
         if (v > current) return v;
     }

@@ -13,7 +13,7 @@ void settings_load(UserSettings& settings) {
     uint8_t vol = prefs.getUChar("vol", 100);
     uint8_t dir = prefs.getUChar("dir", DIR_EN_TO_ZH);
     settings.auto_speak = prefs.getBool("auto", false);
-    settings.new_per_day = prefs.getUChar("newpd", 10);
+    settings.new_per_day = prefs.getUChar("newpd", 20);
     prefs.end();
 
     settings.volume = vol > 100 ? 100 : vol;
