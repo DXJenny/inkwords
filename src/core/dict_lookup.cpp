@@ -249,3 +249,109 @@ char dict_next_letter(const DictIndex& d, const char* prefix) {
         if (score[k] && (best < 0 || score[k] > score[best])) best = k;
     return best < 0 ? 0 : (char)('a' + best);
 }
+
+// ---- 中文反查 ----
+
+// UTF-8 三字节字符是不是常用汉字 (U+4E00..U+9FFF)
+static bool is_cjk3(const unsigned char* p) {
+    if ((p[0] & 0xF0) != 0xE0 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) return false;
+    unsigned cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    return cp >= 0x4E00 && cp <= 0x9FFF;
+}
+
+bool text_is_chinese(const char* s) {
+    bool cjk = false;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+        if (*p < 0x80) {
+            if (isalpha(*p)) return false;
+        } else if (p[1] && p[2] && is_cjk3(p)) {
+            cjk = true;
+            p += 2;
+        }
+    }
+    return cjk;
+}
+
+static void remove_all(char* s, const char* what) {
+    size_t wl = strlen(what);
+    for (char* p = strstr(s, what); p; p = strstr(s, what)) memmove(p, p + wl, strlen(p + wl) + 1);
+}
+
+bool zh_clean_query(const char* text, char* out, size_t out_len) {
+    size_t n = 0;
+    out[0] = '\0';
+    if (out_len < 4) return false;
+    for (const unsigned char* p = (const unsigned char*)text; *p;) {
+        if (p[0] >= 0x80 && p[1] && p[2] && is_cjk3(p)) {
+            if (n + 3 < out_len) {
+                memcpy(out + n, p, 3);
+                n += 3;
+            }
+            p += 3;
+        } else {
+            p++;
+        }
+    }
+    out[n] = '\0';
+    // 长的先去, 免得 "英语" 先被去掉后 "用怎么说" 剩下来
+    static const char* const FILLERS[] = {
+        "用英语怎么说", "用英文怎么说", "英语怎么说", "英文怎么说", "用英语说", "用英文说", "怎么说", "英语单词",
+        "英文单词", "我想知道", "我想问问", "我想问", "我想查", "想知道", "的英语", "的英文", "用英语", "用英文", "英语", "英文", "是什么意思", "什么意思", "的意思",
+        "这个词", "这个单词", "单词", "是什么", "请问", "一下"};
+    char keep[96];
+    snprintf(keep, sizeof(keep), "%s", out);
+    for (const char* f : FILLERS) remove_all(out, f);
+    if (!out[0]) snprintf(out, out_len, "%s", keep);  // 全被当成废话去掉了 (比如就说了 "英语"), 那就查原话
+    return out[0] != '\0';
+}
+
+int zh_find(const ZhIndex& z, const char* term, uint32_t* off) {
+    if (!z.read || z.count <= 0 || !term[0] || strlen(term) >= ZH_TERM_MAX) return -1;
+    uint8_t rec[ZH_REC_SIZE];
+    int lo = 0, hi = z.count - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (!z.read(z.ctx, mid, rec)) return -1;
+        rec[ZH_TERM_MAX - 1] = 0;
+        int c = strcmp((const char*)rec, term);
+        if (c == 0) {
+            if (off) *off = (uint32_t)rec[28] | ((uint32_t)rec[29] << 8) | ((uint32_t)rec[30] << 16) | ((uint32_t)rec[31] << 24);
+            return mid;
+        }
+        if (c < 0) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+bool zh_match(const ZhIndex& z, const char* query, char* matched, size_t matched_len, uint32_t* off) {
+    const int nch = (int)strlen(query) / 3;  // 查询词只剩汉字, 每个 3 字节
+    if (nch <= 0) return false;
+    if (zh_find(z, query, off) >= 0) {
+        snprintf(matched, matched_len, "%s", query);
+        return true;
+    }
+    // 句子里最长的词 (最多 8 个字), 同样长取靠前的; 单个字只在整句就一个字时才查 (上面已查过)
+    char sub[ZH_TERM_MAX];
+    for (int len = nch - 1 < 8 ? nch - 1 : 8; len >= 2; len--) {
+        for (int st = 0; st + len <= nch; st++) {
+            memcpy(sub, query + st * 3, len * 3);
+            sub[len * 3] = '\0';
+            if (zh_find(z, sub, off) >= 0) {
+                snprintf(matched, matched_len, "%s", sub);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+int zh_parse_line(char* line, char** words, int max) {
+    char* nl = strchr(line, '\n');
+    if (nl) *nl = '\0';
+    char* tab = strchr(line, '\t');
+    if (!tab) return 0;
+    int n = 0;
+    for (char* t = strtok(tab + 1, "\t"); t && n < max; t = strtok(nullptr, "\t")) words[n++] = t;
+    return n;
+}
