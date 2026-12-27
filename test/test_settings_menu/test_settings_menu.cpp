@@ -158,13 +158,13 @@ void test_deck_single_or_none_does_nothing() {
     TEST_ASSERT_EQUAL_STRING("spbcn_r1", s_menu.deckLabel());
 }
 
-// 每日新词: 10 -> 15 -> 20 -> 30 -> 50 -> 不限 -> 10
+// 每日新词: 10 -> 15 -> 20 -> 30 -> 50 -> 不限 -> 只复习 -> 10
 void test_new_per_day_cycles() {
     UserSettings s = defaults();
     s.new_per_day = 10;
     s_menu.open(s);
     s_menu.handle(EVT_DIAL_DOWN);
-    const uint8_t expect[] = {15, 20, 30, 50, 0, 10};
+    const uint8_t expect[] = {15, 20, 30, 50, 0, 255, 10};
     for (uint8_t v : expect) {
         TEST_ASSERT_EQUAL(MENU_ACT_REDRAW, s_menu.handle(EVT_DIAL_CONFIRM));
         TEST_ASSERT_EQUAL(v, s_menu.settings().new_per_day);
