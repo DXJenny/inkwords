@@ -30,7 +30,7 @@ static bool contains(const int* q, int n, int v) {
 // 规则: 记住了升一盒, 没记住回盒 1, 到期 = 今天 + [0,1,2,4,7,14][盒]
 void test_grade_moves_box_and_due() {
     CardProgress p = {1, 0, false};
-    study_grade(p, true, TODAY, s_state);
+    study_grade(p, true, TODAY, s_state, true);  // 新词看了答案才记住: 正常升到盒 2
     TEST_ASSERT_EQUAL(2, p.box);
     TEST_ASSERT_EQUAL(TODAY + 2, p.due_day);
     TEST_ASSERT_TRUE(p.seen);
@@ -64,6 +64,35 @@ void test_graduation_exam() {
     p = {6, TODAY, true, 0};
     study_grade(p, true, TODAY, s_state);
     TEST_ASSERT_EQUAL(LEITNER_MASTERED, p.box);
+}
+
+// 新词第一次就不看答案记住 = 早就认识: 直接进第 6 盒, 7 天后毕业考, 不占当日新词
+void test_known_new_word_goes_to_exam() {
+    CardProgress p = {1, 0, false, 0};
+    TEST_ASSERT_TRUE(study_grade(p, true, TODAY, s_state));
+    TEST_ASSERT_EQUAL(6, p.box);
+    TEST_ASSERT_EQUAL(TODAY + KNOWN_EXAM_DAYS, p.due_day);
+    TEST_ASSERT_TRUE(p.seen);
+    TEST_ASSERT_EQUAL(0, s_state.new_today);
+    // 一周后毕业考: 想不出来退回第 3 盒
+    TEST_ASSERT_FALSE(study_grade(p, false, TODAY + 7, s_state));
+    TEST_ASSERT_EQUAL(3, p.box);
+    // 看了答案才记住的新词不算早就认识
+    CardProgress q = {1, 0, false, 0};
+    TEST_ASSERT_FALSE(study_grade(q, true, TODAY, s_state, true));
+    TEST_ASSERT_EQUAL(2, q.box);
+    TEST_ASSERT_EQUAL(1, s_state.new_today);
+}
+
+// 只复习: 只有到期的旧词, 不出新词
+void test_review_only_queue() {
+    CardProgress pr[3] = {{2, TODAY, true, 0}, {1, 0, false, 0}, {1, 0, false, 0}};
+    const int idx[3] = {0, 1, 2};
+    int q[3];
+    TEST_ASSERT_EQUAL(1, study_build_queue(pr, idx, 3, TODAY, NEW_PER_DAY_REVIEW_ONLY, s_state, 1, q));
+    TEST_ASSERT_EQUAL(0, q[0]);
+    StudyForecast f = study_forecast(pr, idx, 3, TODAY, NEW_PER_DAY_REVIEW_ONLY, 0.7f);
+    TEST_ASSERT_EQUAL(-1, f.days_to_all_seen);
 }
 
 // 学过以后没记住才算一次 lapse; 第一次学 (新词) 没记住不算
@@ -200,7 +229,7 @@ void test_progress_shared_across_decks() {
     setWords(a);
     CardProgress pa[6];
     store_load_deck(s_store, s_deck, pa);
-    study_grade(pa[1], true, TODAY, s_store.state);
+    study_grade(pa[1], true, TODAY, s_store.state, true);
     TEST_ASSERT_TRUE(store_put(s_store, s_cards[1].en, pa[1]));
 
     const char* b[6] = {"bird", "Dog", "fish", "duck", "goat", "frog"};
@@ -328,6 +357,8 @@ int main(int, char**) {
     RUN_TEST(test_new_today_counts_first_grade_only);
     RUN_TEST(test_roll_day_resets_new_count);
     RUN_TEST(test_graduation_exam);
+    RUN_TEST(test_known_new_word_goes_to_exam);
+    RUN_TEST(test_review_only_queue);
     RUN_TEST(test_lapses_count_only_seen_words);
     RUN_TEST(test_forecast);
     RUN_TEST(test_store_keeps_lapses);
