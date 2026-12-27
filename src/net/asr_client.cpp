@@ -144,7 +144,7 @@ bool asr_recognize(const char* host, const char* api_key, const int16_t* pcm, si
                  "{\"header\":{\"action\":\"run-task\",\"task_id\":\"%s\",\"streaming\":\"duplex\"},"
                  "\"payload\":{\"task_group\":\"audio\",\"task\":\"asr\",\"function\":\"recognition\","
                  "\"model\":\"paraformer-realtime-v2\",\"parameters\":{\"format\":\"pcm\",\"sample_rate\":%d,"
-                 "\"language_hints\":[\"en\"],\"disfluency_removal_enabled\":true},\"input\":{}}}",
+                 "\"language_hints\":[\"en\",\"zh\"],\"disfluency_removal_enabled\":true},\"input\":{}}}",
                  task_id, sample_rate);
         ws.sendTXT(run);
         ok = pump_until(ws, [&] { return st.started; }, 6000);
