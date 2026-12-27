@@ -1177,6 +1177,7 @@ static struct {
     int nadded = 0;
     int browse_pos = 0;
     int unclear = 0;
+    char zh_term[32];                        // 说中文查英文时命中的中文词, 候选页上方显示
 } s_lk;
 
 static const char* const EXTRAS_NORMAL[] = {"都不是，重新说"};
@@ -1204,8 +1205,9 @@ static void lookupRender() {
                 words[i] = s_lk.cand_entry[i].word;
                 hints[i] = s_lk.cand_hint[i];
             }
-            char badge[40] = "";
+            char badge[64] = "";
             if (s_lk.reviewing) snprintf(badge, sizeof(badge), "外面记下的 · %d/%d", s_lk.review_pos + 1, s_lk.nreview);
+            else if (s_lk.zh_term[0]) snprintf(badge, sizeof(badge), "“%s” 的英文", s_lk.zh_term);
             s_ui->renderLookupCandidates(words, hints, s_lk.ncand, s_lk.reviewing ? EXTRAS_REVIEW : EXTRAS_NORMAL,
                                          s_lk.reviewing ? 2 : 1, s_lk.sel, badge);
             break;
@@ -1267,6 +1269,51 @@ static bool lookupReadEntry(int i, DictEntry& e) {
     bool ok = fseek(f, (long)dict_offset_at(s_lk.dict, i), SEEK_SET) == 0 && fgets(line, sizeof(line), f) != nullptr;
     fclose(f);
     return ok && dict_parse_line(line, e);
+}
+
+// 中文反查: zh.idx 不读进内存, 二分查找时直接从 TF 卡读 32 字节记录
+static FILE* s_zh_idx = nullptr;
+static int s_zh_count = -1;  // -1 还没打开过, 0 没有这个文件 (旧的 TF 卡包)
+static bool zhReadRec(void*, int i, uint8_t* rec) {
+    return s_zh_idx && fseek(s_zh_idx, (long)i * ZH_REC_SIZE, SEEK_SET) == 0 &&
+           fread(rec, 1, ZH_REC_SIZE, s_zh_idx) == ZH_REC_SIZE;
+}
+static bool zhOpen() {
+    if (s_zh_count < 0) {
+        s_zh_idx = fopen(SPELL_ROOT_DIR "/dict/zh.idx", "rb");
+        s_zh_count = 0;
+        if (s_zh_idx && fseek(s_zh_idx, 0, SEEK_END) == 0) s_zh_count = (int)(ftell(s_zh_idx) / ZH_REC_SIZE);
+        LOGI("LOOKUP", "中文反查 %d 条", s_zh_count);
+    }
+    return s_zh_count > 0;
+}
+
+// 说的是中文: 查出英文词, 结果放进 s_lk.cand (词典下标); q 写成命中的中文词
+static int lookupChinese(const char* text, char* q, size_t q_len) {
+    s_lk.ncand = 0;
+    char clean[96];
+    if (!zh_clean_query(text, clean, sizeof(clean)) || !zhOpen()) return 0;
+    ZhIndex z = {s_zh_count, zhReadRec, nullptr};
+    uint32_t off = 0;
+    uint32_t t0 = millis();
+    if (!zh_match(z, clean, q, q_len, &off)) {
+        LOGI("LOOKUP", "中文 \"%s\" 没查到 (%lu ms)", clean, (unsigned long)(millis() - t0));
+        return 0;
+    }
+    FILE* f = fopen(SPELL_ROOT_DIR "/dict/zh.dat", "rb");
+    if (!f) return 0;
+    char line[256];
+    bool ok = fseek(f, (long)off, SEEK_SET) == 0 && fgets(line, sizeof(line), f) != nullptr;
+    fclose(f);
+    if (!ok) return 0;
+    char* words[ZH_MAX_WORDS];
+    int n = zh_parse_line(line, words, ZH_MAX_WORDS);
+    for (int i = 0; i < n && s_lk.ncand < DICT_MAX_CANDS; i++) {
+        int at = dict_find(s_lk.dict, words[i]);
+        if (at >= 0) s_lk.cand[s_lk.ncand++] = at;
+    }
+    LOGI("LOOKUP", "中文 \"%s\" -> %s, %d 个英文 (%lu ms)", clean, q, s_lk.ncand, (unsigned long)(millis() - t0));
+    return s_lk.ncand;
 }
 
 static bool lookupLoadDict() {
@@ -1446,8 +1493,14 @@ enum AsrResult { ASR_FOUND, ASR_NET_FAIL, ASR_UNCLEAR, ASR_NOT_FOUND };
 static AsrResult lookupRecognize(const int16_t* pcm, size_t frames, uint32_t rate, char* text, size_t text_len,
                                  char* q, size_t q_len, char* err, size_t err_len) {
     s_lk.ncand = 0;
+    s_lk.zh_term[0] = '\0';
     if (!asr_recognize(s_lk.cfg.asr_host, s_lk.cfg.api_key, pcm, frames, (int)rate, text, text_len, err, err_len))
         return ASR_NET_FAIL;
+    if (text_is_chinese(text)) {  // 说的是中文: 查英文怎么说
+        if (lookupChinese(text, q, q_len) == 0) return ASR_NOT_FOUND;
+        copy_utf8(s_lk.zh_term, sizeof(s_lk.zh_term), q);
+        return ASR_FOUND;
+    }
     if (!asr_to_query(text, q, q_len, &s_lk.dict)) return ASR_UNCLEAR;
     s_lk.ncand = dict_suggest(s_lk.dict, q, s_lk.cand, DICT_MAX_CANDS);
     return s_lk.ncand > 0 ? ASR_FOUND : ASR_NOT_FOUND;
@@ -1828,7 +1881,8 @@ static void lookupListen() {
     }
     if (r == ASR_NOT_FOUND) {
         char d[200];
-        snprintf(d, sizeof(d), "听到的是 “%s”\n可以再说一次，或者念字母", text);
+        if (text_is_chinese(text)) snprintf(d, sizeof(d), "听到的是 “%s”\n换个说法试试，或者直接说英文", text);
+        else snprintf(d, sizeof(d), "听到的是 “%s”\n可以再说一次，或者念字母", text);
         lookupMsg("没找到这个词", d);
         return;
     }
